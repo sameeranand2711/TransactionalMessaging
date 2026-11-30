@@ -127,6 +127,76 @@ public class PostgreSqlInboxStoreTests : IDisposable
         Assert.Equal(InboxState.Completed, state);
     }
 
+    [RequiresPostgreSql]
+    public async Task TryReserveAsync_DifferentFingerprint_Throws()
+    {
+        await VerifyDuplicateFingerprintAsync("original", "different", true);
+    }
+
+    [RequiresPostgreSql]
+    public async Task TryReserveAsync_FingerprintCaseDifference_Throws()
+    {
+        await VerifyDuplicateFingerprintAsync("abc", "ABC", true);
+    }
+
+    [RequiresPostgreSql]
+    public async Task TryReserveAsync_MissingIncomingFingerprint_ReturnsFalse()
+    {
+        await VerifyDuplicateFingerprintAsync("original", null, false);
+    }
+
+    [RequiresPostgreSql]
+    public async Task TryReserveAsync_MissingStoredFingerprint_ReturnsFalse()
+    {
+        await VerifyDuplicateFingerprintAsync(null, "incoming", false);
+    }
+
+    [RequiresPostgreSql]
+    public async Task TryReserveAsync_BothFingerprintsMissing_ReturnsFalse()
+    {
+        await VerifyDuplicateFingerprintAsync(null, null, false);
+    }
+
+    private async Task VerifyDuplicateFingerprintAsync(
+        string? storedFingerprint, string? incomingFingerprint, bool expectMismatch)
+    {
+        await EnsureSchemaAsync();
+        var messageId = Guid.NewGuid().ToString("N");
+        InboxMessage Message(string? fingerprint) => new()
+        {
+            ConsumerScope = "fingerprint-consumer",
+            MessageId = messageId,
+            PayloadFingerprint = fingerprint,
+            ReceivedAt = DateTime.UtcNow
+        };
+
+        using var connection = new NpgsqlConnection(_connectionString);
+        await connection.OpenAsync();
+        using (var transaction = connection.BeginTransaction())
+        {
+            Assert.True(await _store.TryReserveAsync(Message(storedFingerprint), transaction));
+            await _store.MarkCompletedAsync("fingerprint-consumer", messageId, transaction);
+            await transaction.CommitAsync();
+        }
+
+        using (var transaction = connection.BeginTransaction())
+        {
+            if (expectMismatch)
+                await Assert.ThrowsAsync<InvalidOperationException>(
+                    () => _store.TryReserveAsync(Message(incomingFingerprint), transaction));
+            else
+                Assert.False(await _store.TryReserveAsync(Message(incomingFingerprint), transaction));
+            await transaction.RollbackAsync();
+        }
+
+        // A rejected duplicate must leave the original reservation intact.
+        using (var transaction = connection.BeginTransaction())
+        {
+            Assert.False(await _store.TryReserveAsync(Message(storedFingerprint), transaction));
+        }
+        Assert.Equal(InboxState.Completed, await GetInboxStateAsync("fingerprint-consumer", messageId));
+    }
+
     private static InboxMessage CreateTestMessage() => new()
     {
         ConsumerScope = "test-consumer",

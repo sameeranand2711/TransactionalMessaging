@@ -49,102 +49,11 @@ Before using the library, create the required database tables in your database.
 
 ### SQL Server
 
-Run the schema script from `src/TransactionalMessaging.SqlServer/Schema/CreateTables.sql`:
-
-```sql
-SET ANSI_NULLS ON;
-GO
-SET QUOTED_IDENTIFIER ON;
-GO
-
--- Outbox table
-CREATE TABLE transactional_outbox (
-    message_id NVARCHAR(255) NOT NULL,
-    message_type NVARCHAR(500) NOT NULL,
-    message_version NVARCHAR(50) NOT NULL,
-    payload VARBINARY(MAX) NOT NULL,
-    content_type NVARCHAR(100) NOT NULL,
-    headers NVARCHAR(MAX) NULL,
-    correlation_id NVARCHAR(255) NULL,
-    causation_id NVARCHAR(255) NULL,
-    ordering_key NVARCHAR(255) NULL,
-    ordering_sequence BIGINT NULL,
-    state INT NOT NULL,
-    attempt_count INT NOT NULL DEFAULT 0,
-    next_attempt_at DATETIMEOFFSET NULL,
-    claim_token NVARCHAR(50) NULL,
-    claimed_by NVARCHAR(100) NULL,
-    claimed_until DATETIMEOFFSET NULL,
-    occurred_at DATETIMEOFFSET NOT NULL,
-    created_at DATETIMEOFFSET NOT NULL DEFAULT SYSUTCDATETIME(),
-    published_at DATETIMEOFFSET NULL,
-    last_error_code NVARCHAR(100) NULL,
-    last_error_summary NVARCHAR(MAX) NULL,
-    CONSTRAINT pk_transactional_outbox PRIMARY KEY CLUSTERED (message_id)
-);
-
--- Inbox table
-CREATE TABLE transactional_inbox (
-    message_id NVARCHAR(128) NOT NULL,
-    consumer_scope NVARCHAR(256) NOT NULL,
-    payload_fingerprint NVARCHAR(64) NULL,
-    state INT NOT NULL,
-    received_at DATETIMEOFFSET NOT NULL DEFAULT SYSUTCDATETIME(),
-    completed_at DATETIMEOFFSET NULL,
-    attempt_count INT NOT NULL DEFAULT 0,
-    last_error NVARCHAR(MAX) NULL,
-    CONSTRAINT pk_transactional_inbox PRIMARY KEY CLUSTERED (message_id, consumer_scope)
-);
-
--- Indexes (see full script for all indexes)
-```
+Run `src/TransactionalMessaging.SqlServer/Schema/Outbox.sql` and `src/TransactionalMessaging.SqlServer/Schema/Inbox.sql`. These create the `[dbo].[TransactionalOutbox]` and `[dbo].[TransactionalInbox]` tables used by the provider.
 
 ### PostgreSQL
 
-Run the schema script from `src/TransactionalMessaging.PostgreSql/Schema/CreateTables.sql`:
-
-```sql
--- Outbox table
-CREATE TABLE IF NOT EXISTS transactional_outbox (
-    message_id VARCHAR(255) NOT NULL,
-    message_type VARCHAR(500) NOT NULL,
-    message_version VARCHAR(50) NOT NULL,
-    payload BYTEA NOT NULL,
-    content_type VARCHAR(100) NOT NULL,
-    headers TEXT NULL,
-    correlation_id VARCHAR(255) NULL,
-    causation_id VARCHAR(255) NULL,
-    ordering_key VARCHAR(255) NULL,
-    ordering_sequence BIGINT NULL,
-    state INTEGER NOT NULL,
-    attempt_count INTEGER NOT NULL DEFAULT 0,
-    next_attempt_at TIMESTAMPTZ NULL,
-    claim_token VARCHAR(50) NULL,
-    claimed_by VARCHAR(100) NULL,
-    claimed_until TIMESTAMPTZ NULL,
-    occurred_at TIMESTAMPTZ NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    published_at TIMESTAMPTZ NULL,
-    last_error_code VARCHAR(100) NULL,
-    last_error_summary TEXT NULL,
-    CONSTRAINT pk_transactional_outbox PRIMARY KEY (message_id)
-);
-
--- Inbox table
-CREATE TABLE IF NOT EXISTS transactional_inbox (
-    message_id VARCHAR(255) NOT NULL,
-    consumer_scope VARCHAR(500) NOT NULL,
-    payload_fingerprint VARCHAR(64) NULL,
-    state INTEGER NOT NULL,
-    received_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    completed_at TIMESTAMPTZ NULL,
-    attempt_count INTEGER NOT NULL DEFAULT 0,
-    last_error TEXT NULL,
-    CONSTRAINT pk_transactional_inbox PRIMARY KEY (message_id, consumer_scope)
-);
-
--- Indexes (see full script for all indexes)
-```
+Run `src/TransactionalMessaging.PostgreSql/Schema/Outbox.sql` and `src/TransactionalMessaging.PostgreSql/Schema/Inbox.sql`.
 
 ## Quick Start
 
@@ -153,12 +62,14 @@ CREATE TABLE IF NOT EXISTS transactional_inbox (
 ```csharp
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using TransactionalMessaging.Core.Abstractions;
+using TransactionalMessaging.Hosting.Extensions;
 
 var builder = Host.CreateApplicationBuilder(args);
 
 builder.Services
     .AddTransactionalMessaging()
-    .UseSqlServer("your-connection-string")  // or .UsePostgreSql()
+    .UseSqlServer("your-connection-string")  // or .UsePostgreSql("your-connection-string")
     .AddDispatcher()                          // Background publisher
     .AddInboxCleanup();                       // Cleanup old processed messages
 
@@ -173,22 +84,28 @@ await host.RunAsync();
 
 Run the SQL scripts for your provider:
 
-**SQL Server:** `src/TransactionalMessaging.SqlServer/Schema/CreateTables.sql`
-**PostgreSQL:** `src/TransactionalMessaging.PostgreSql/Schema/CreateTables.sql`
+**SQL Server:** `src/TransactionalMessaging.SqlServer/Schema/Outbox.sql` and `src/TransactionalMessaging.SqlServer/Schema/Inbox.sql`
+**PostgreSQL:** `src/TransactionalMessaging.PostgreSql/Schema/Outbox.sql` and `src/TransactionalMessaging.PostgreSql/Schema/Inbox.sql`
 
 ### 3. Publish messages transactionally
 
+`IOutboxStore.WriteAsync(OutboxMessage message, DbTransaction transaction, CancellationToken cancellationToken = default)` uses the connection owned by the supplied transaction. Payloads are `byte[]`; serialize JSON with `JsonSerializer.SerializeToUtf8Bytes`. The business methods below (`SaveOrderToDatabase` and `ProcessOrder`) are application code.
+
 ```csharp
 using TransactionalMessaging.Core.Abstractions;
+using TransactionalMessaging.Core.Models;
+using System.Text.Json;
 using Microsoft.Data.SqlClient;
 
 public class OrderService
 {
     private readonly IOutboxStore _outboxStore;
+    private readonly string _connectionString;
 
-    public OrderService(IOutboxStore outboxStore)
+    public OrderService(IOutboxStore outboxStore, string connectionString)
     {
         _outboxStore = outboxStore;
+        _connectionString = connectionString;
     }
 
     public async Task CreateOrderAsync(Order order)
@@ -208,11 +125,13 @@ public class OrderService
                 MessageId = Guid.NewGuid().ToString(),
                 MessageType = "OrderCreated",
                 MessageVersion = "1.0",
-                Payload = JsonSerializer.Serialize(order),
-                ContentType = "application/json"
+                Payload = JsonSerializer.SerializeToUtf8Bytes(order),
+                ContentType = "application/json",
+                OccurredAt = DateTime.UtcNow,
+                CreatedAt = DateTime.UtcNow
             };
 
-            await _outboxStore.AddAsync(message, connection, transaction);
+            await _outboxStore.WriteAsync(message, transaction);
 
             // 3. Commit both together
             await transaction.CommitAsync();
@@ -231,9 +150,20 @@ public class OrderService
 ### 4. Handle incoming messages with deduplication
 
 ```csharp
+using Microsoft.Data.SqlClient;
+using TransactionalMessaging.Core.Abstractions;
+using TransactionalMessaging.Core.Models;
+
 public class OrderConsumer
 {
     private readonly IInboxStore _inboxStore;
+    private readonly string _connectionString;
+
+    public OrderConsumer(IInboxStore inboxStore, string connectionString)
+    {
+        _inboxStore = inboxStore;
+        _connectionString = connectionString;
+    }
 
     public async Task HandleMessageAsync(string messageId, string payload)
     {
@@ -241,17 +171,19 @@ public class OrderConsumer
         await connection.OpenAsync();
         await using var transaction = await connection.BeginTransactionAsync();
 
-        // Reserve message (fails if duplicate)
+        // Reserve the key in the same transaction as business effects
         var inboxMessage = new InboxMessage
         {
             MessageId = messageId,
             ConsumerScope = "order-service",
-            ReceivedAtUtc = DateTime.UtcNow
+            ReceivedAt = DateTime.UtcNow,
+            PayloadFingerprint = Convert.ToHexString(
+                System.Security.Cryptography.SHA256.HashData(
+                    System.Text.Encoding.UTF8.GetBytes(payload)))
         };
 
         bool reserved = await _inboxStore.TryReserveAsync(
-            inboxMessage, 
-            connection, 
+            inboxMessage,
             transaction);
 
         if (!reserved)
@@ -267,9 +199,8 @@ public class OrderConsumer
 
             // Mark as completed
             await _inboxStore.MarkCompletedAsync(
-                messageId, 
-                "order-service", 
-                connection, 
+                "order-service",
+                messageId,
                 transaction);
 
             await transaction.CommitAsync();
@@ -299,21 +230,24 @@ public class OrderConsumer
 
 **Problem:** At-least-once delivery means consumers may receive the same message multiple times.
 
-**Solution:** Track received message IDs in a database inbox table using row-level locking. Only the first attempt to reserve a message ID succeeds.
+**Solution:** Track received message IDs in a database inbox table using row-level locking. Only the first attempt to reserve a message ID succeeds. A reservation becomes durable when its transaction commits; rollback permits a later reservation.
 
 **Consumer scope:** Messages are deduplicated per `ConsumerScope` (e.g., "order-service"), allowing multiple consumers to process the same message ID independently.
+
+When both stored and incoming `PayloadFingerprint` values are non-null, both providers compare them using ordinal, case-sensitive equality. A mismatch throws `InvalidOperationException` to flag producer ID reuse; roll back and investigate instead of acknowledging it as an ordinary duplicate. If either value is null, only the key is checked. Fingerprints are supplied by the caller and are never overwritten by duplicate delivery.
 
 ### Message States
 
 **Outbox states:**
 - `Pending` — Waiting to be published
-- `Publishing` — Currently being published (claimed by dispatcher)
+- `Claimed` — Currently being published (claimed by dispatcher)
 - `Published` — Successfully published
+- `DeadLettered` — Exhausted retries or encountered a permanent failure
 
 **Inbox states:**
 - `Reserved` — Message received, processing in progress
 - `Completed` — Processing finished successfully
-- `Failed` — Processing failed permanently (after max retries)
+- `Failed` — Marked failed explicitly by the consumer
 
 ### Row-Level Locking
 
@@ -330,8 +264,9 @@ This allows multiple dispatcher instances to run safely without distributed lock
 builder.Services.AddTransactionalMessaging(
     configureMessage: opts =>
     {
-        opts.MaxPayloadSizeBytes = 1_048_576;  // Default: 1 MB
-        opts.MaxHeaderSizeBytes = 4096;         // Default: 4 KB
+        opts.DefaultMaxPayloadSize = 256 * 1024; // Default: 256 KiB
+        opts.MaxPayloadSize = 1024 * 1024;         // Hard ceiling: 1 MiB
+        opts.MaxHeadersSize = 16 * 1024;         // Default: 16 KiB
     });
 ```
 
@@ -341,14 +276,14 @@ builder.Services.AddTransactionalMessaging(
 builder.Services.AddTransactionalMessaging(
     configureRetry: opts =>
     {
-        opts.MaxAttempts = 5;                   // Default: 5
-        opts.InitialDelaySeconds = 2;           // Default: 2s
-        opts.MaxDelaySeconds = 300;             // Default: 5m
+        opts.MaxAttempts = 20;                  // Default: 20
+        opts.InitialDelay = TimeSpan.FromSeconds(1); // Default: 1s
+        opts.MaxDelay = TimeSpan.FromMinutes(5); // Default: 5m
         opts.BackoffMultiplier = 2.0;           // Default: 2.0 (exponential)
     });
 ```
 
-**Retry schedule:** 2s, 4s, 8s, 16s, 32s (capped at MaxDelaySeconds)
+**Retry delay:** Exponential backoff capped at `MaxDelay`, with full jitter enabled by default (`UseJitter = true`).
 
 ### Dispatcher Options
 
@@ -356,18 +291,18 @@ builder.Services.AddTransactionalMessaging(
 builder.Services.AddTransactionalMessaging(
     configureDispatcher: opts =>
     {
-        opts.PollingIntervalSeconds = 5;        // Default: 5s
+        opts.PollingInterval = TimeSpan.FromSeconds(1); // Default: 1s
         opts.BatchSize = 100;                   // Default: 100
-        opts.ClaimDurationSeconds = 60;         // Default: 60s
-        opts.MaxConcurrentDispatches = 10;      // Default: 10
+        opts.LeaseDuration = TimeSpan.FromMinutes(2); // Default: 2m
+        opts.MaxConcurrency = 8;                // Default: min(ProcessorCount, 8)
     });
 ```
 
-**Safe values:**
-- Reduce `PollingIntervalSeconds` for lower latency (minimum: 1s)
-- Increase `BatchSize` for higher throughput (maximum: 1000)
-- Adjust `ClaimDurationSeconds` based on your publish latency
-- Set `MaxConcurrentDispatches` based on available resources
+**Tuning:**
+- Reduce `PollingInterval` for lower latency
+- Increase `BatchSize` for higher throughput
+- Adjust `LeaseDuration` based on your publish latency
+- Set `MaxConcurrency` based on available resources
 
 ## Usage
 
@@ -393,13 +328,15 @@ static async Task DemonstrateOutboxPatternAsync(IServiceProvider services, strin
         MessageId = Guid.NewGuid().ToString(),
         MessageType = "OrderCreated",
         MessageVersion = "1.0",
-        Payload = JsonSerializer.Serialize(new { OrderId = 12345 }),
+        Payload = JsonSerializer.SerializeToUtf8Bytes(new { OrderId = 12345 }),
         ContentType = "application/json",
         CorrelationId = "correlation-123",
-        OrderingKey = "customer-67890"
+        OrderingKey = "customer-67890",
+        OccurredAt = DateTime.UtcNow,
+        CreatedAt = DateTime.UtcNow
     };
 
-    await outboxStore.AddAsync(message, connection, transaction);
+    await outboxStore.WriteAsync(message, transaction);
     Console.WriteLine($"[Outbox] Message {message.MessageId} added to outbox");
     
     await transaction.CommitAsync();
@@ -414,7 +351,12 @@ public class KafkaMessagePublisher : IMessagePublisher
 {
     private readonly IProducer<string, string> _producer;
 
-    public async Task PublishAsync(
+    public KafkaMessagePublisher(IProducer<string, string> producer)
+    {
+        _producer = producer;
+    }
+
+    public async Task<PublicationResult> PublishAsync(
         OutboxMessage message, 
         CancellationToken cancellationToken = default)
     {
@@ -423,7 +365,7 @@ public class KafkaMessagePublisher : IMessagePublisher
             new Message<string, string>
             {
                 Key = message.OrderingKey,
-                Value = message.Payload,
+                Value = Encoding.UTF8.GetString(message.Payload),
                 Headers = new Headers
                 {
                     { "MessageId", Encoding.UTF8.GetBytes(message.MessageId) },
@@ -431,6 +373,8 @@ public class KafkaMessagePublisher : IMessagePublisher
                 }
             },
             cancellationToken);
+
+        return PublicationResult.Succeeded(message.MessageId);
     }
 }
 ```
@@ -452,18 +396,7 @@ async Task ProcessPayment(PaymentMessage msg)
 }
 ```
 
-**Example of safe handler:**
-```csharp
-// ✅ SAFE - deduplicated
-async Task ProcessPayment(PaymentMessage msg)
-{
-    if (!await _inboxStore.TryReserveAsync(msg.MessageId, ...))
-        return; // Duplicate, skip
-        
-    await _paymentGateway.ChargeAsync(msg.Amount);
-    await _inboxStore.MarkCompletedAsync(msg.MessageId, ...);
-}
-```
+**Transactional handler:** Use the inbox example above to commit the reservation, database business effects, and completion together. External effects such as charging a payment gateway need their own idempotency key; a database transaction cannot roll them back.
 
 ### Message Ordering
 
@@ -489,8 +422,8 @@ async Task ProcessPayment(PaymentMessage msg)
 - No data loss
 
 **Dispatcher crash after publish:**
-- Message stays in `Publishing` state
-- After `ClaimDurationSeconds`, lease expires
+- Message stays in `Claimed` state
+- After `LeaseDuration`, lease expires
 - Another dispatcher republishes it
 - **Result:** Duplicate message (consumer must handle)
 
@@ -506,7 +439,7 @@ async Task ProcessPayment(PaymentMessage msg)
 **Prerequisites:**
 - .NET 8.0 SDK
 - SQL Server LocalDB (included with Visual Studio)
-- Database schema applied (run `src/TransactionalMessaging.SqlServer/Schema/CreateTables.sql`)
+- Database schema applied (run `src/TransactionalMessaging.SqlServer/Schema/Outbox.sql` and `src/TransactionalMessaging.SqlServer/Schema/Inbox.sql`)
 
 **Run the sample:**
 ```bash

@@ -55,7 +55,31 @@ public sealed class PostgreSqlInboxStore : IInboxStore
         command.Parameters.AddWithValue("attempt_count", message.AttemptCount);
 
         var result = await command.ExecuteScalarAsync(cancellationToken);
-        return result != null; // If insert succeeded, result contains consumer_scope
+        if (result != null)
+            return true;
+
+        // Use a separate statement so READ COMMITTED sees a competing insert
+        // that committed while ON CONFLICT was waiting for it.
+        const string fingerprintSql = @"
+            SELECT payload_fingerprint
+            FROM transactional_inbox
+            WHERE consumer_scope = @consumer_scope AND message_id = @message_id
+            FOR SHARE";
+        using var fingerprintCommand = new NpgsqlCommand(
+            fingerprintSql, npgsqlTransaction.Connection, npgsqlTransaction);
+        fingerprintCommand.Parameters.AddWithValue("consumer_scope", message.ConsumerScope);
+        fingerprintCommand.Parameters.AddWithValue("message_id", message.MessageId);
+        var existingFingerprint = await fingerprintCommand.ExecuteScalarAsync(cancellationToken);
+        if (existingFingerprint == null)
+            throw new InvalidOperationException("The conflicting inbox reservation no longer exists. Retry the transaction.");
+
+        if (message.PayloadFingerprint != null && existingFingerprint is string fingerprint
+            && !string.Equals(message.PayloadFingerprint, fingerprint, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("The message ID is already reserved in this consumer scope with a different payload fingerprint.");
+        }
+
+        return false;
     }
 
     public async Task MarkCompletedAsync(

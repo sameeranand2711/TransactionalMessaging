@@ -12,9 +12,15 @@ public interface IInboxStore
     /// <summary>
     /// Attempts to reserve/check an incoming message within a database transaction.
     /// Returns true if this is the first time seeing this message (reserved successfully).
-    /// Returns false if the message was already processed (duplicate).
+    /// Returns false if the key is already reserved, regardless of processing state.
+    /// If both incoming and stored payload fingerprints are present, they must match ordinally.
+    /// If either fingerprint is null, deduplication uses only consumer scope and message ID.
     /// This operation participates in the same transaction as business effects.
     /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// The key exists with a different non-null payload fingerprint, or the conflicting
+    /// reservation disappeared before it could be checked. Roll back the transaction.
+    /// </exception>
     Task<bool> TryReserveAsync(
         InboxMessage message,
         DbTransaction transaction,

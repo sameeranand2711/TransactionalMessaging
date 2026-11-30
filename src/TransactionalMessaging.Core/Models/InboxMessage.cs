@@ -2,7 +2,7 @@ namespace TransactionalMessaging.Core.Models;
 
 /// <summary>
 /// Represents an inbox record for deduplication of incoming messages.
-/// Identity: ConsumerScope + MessageId (optionally with payload fingerprint).
+/// Identity: ConsumerScope + MessageId. The optional fingerprint detects ID reuse.
 /// </summary>
 public sealed class InboxMessage
 {
@@ -20,6 +20,7 @@ public sealed class InboxMessage
 
     /// <summary>
     /// Optional fingerprint of the message payload to detect producer ID reuse.
+    /// Compared ordinally when both the stored and incoming fingerprints are non-null.
     /// </summary>
     public string? PayloadFingerprint { get; init; }
 

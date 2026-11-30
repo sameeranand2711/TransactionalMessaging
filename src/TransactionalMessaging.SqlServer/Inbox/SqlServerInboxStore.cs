@@ -62,7 +62,28 @@ public sealed class SqlServerInboxStore : IInboxStore
         command.Parameters.AddWithValue("@AttemptCount", message.AttemptCount);
 
         var result = await command.ExecuteScalarAsync(cancellationToken);
-        return result is int isNew && isNew == 1;
+        if (result is int isNew && isNew == 1)
+            return true;
+
+        const string fingerprintSql = @"
+            SELECT [PayloadFingerprint]
+            FROM [dbo].[TransactionalInbox] WITH (HOLDLOCK)
+            WHERE [ConsumerScope] = @ConsumerScope AND [MessageId] = @MessageId";
+        using var fingerprintCommand = new SqlCommand(
+            fingerprintSql, sqlTransaction.Connection, sqlTransaction);
+        fingerprintCommand.Parameters.AddWithValue("@ConsumerScope", message.ConsumerScope);
+        fingerprintCommand.Parameters.AddWithValue("@MessageId", message.MessageId);
+        var existingFingerprint = await fingerprintCommand.ExecuteScalarAsync(cancellationToken);
+        if (existingFingerprint == null)
+            throw new InvalidOperationException("The conflicting inbox reservation no longer exists. Retry the transaction.");
+
+        if (message.PayloadFingerprint != null && existingFingerprint is string fingerprint
+            && !string.Equals(message.PayloadFingerprint, fingerprint, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("The message ID is already reserved in this consumer scope with a different payload fingerprint.");
+        }
+
+        return false;
     }
 
     public async Task MarkCompletedAsync(
