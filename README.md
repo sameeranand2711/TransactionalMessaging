@@ -1,533 +1,273 @@
 # TransactionalMessaging
 
-A .NET library implementing the Transactional Outbox and Inbox patterns for reliable message publishing and duplicate detection.
+TransactionalMessaging is a .NET library for implementing the transactional outbox and inbox patterns with SQL Server or PostgreSQL. It stores publication intent in the same local database transaction as business state, dispatches messages through an application-provided publisher, and lets consumers deduplicate deliveries in their own database transactions.
 
-## Overview
+## Guarantees and limitations
 
-TransactionalMessaging ensures that messages are published reliably by storing them in the same database transaction as your business data. This eliminates the need for distributed transactions while guaranteeing that if your business operation succeeds, the message will eventually be published.
+- **Atomic outbox write:** committing the business transaction also commits the outbox row; rolling it back removes both.
+- **At-least-once publication:** a dispatcher can publish successfully and crash before recording that acknowledgement. Once its lease expires, another dispatcher can reclaim and publish the same message again.
+- **Recoverable claims:** due `Pending` messages and `Claimed` messages with expired leases are eligible for claiming. Claiming is atomic and uses provider-specific row locking. Reclaiming replaces the claim token; state changes from an old owner are rejected after a new claim is established.
+- **Stable redelivery identity:** reclaiming updates claim/lease fields, not the message ID, type, version, payload, headers, correlation ID, or causation ID stored in the row.
+- **Inbox deduplication:** a consumer can reserve `(ConsumerScope, MessageId)` in the same transaction as its database effects. This prevents a repeated delivery from committing those effects twice while the inbox record is retained.
 
-**What it does:**
-- Stores outgoing messages transactionally with your business data (Outbox pattern)
-- Reliably publishes messages via background dispatcher
-- Prevents duplicate message processing (Inbox pattern with deduplication)
-- Supports SQL Server and PostgreSQL with optimized row-level locking
+This is not exactly-once publication. Fencing cannot undo an external publish already performed by an expired worker. External effects such as payments also need destination-supported idempotency. The library does not provide a broker, distributed transactions, automatic schema migration, or message ordering guarantees. `OrderingKey` and `OrderingSequence` are persisted metadata; they do not serialize publication.
 
-**What it does NOT do:**
-- Does NOT guarantee exactly-once delivery (at-least-once only)
-- Does NOT provide a message broker (bring your own: Kafka, RabbitMQ, etc.)
-- Does NOT handle distributed transactions across different databases
-- Does NOT eliminate the need for idempotent message handlers
+## Projects and installation
 
-**Delivery guarantee:** At-least-once publication. Duplicate messages can occur after crashes. Your consumers must be idempotent.
+The repository contains four package projects:
 
-## Install
+| Package | Purpose |
+|---|---|
+| `TransactionalMessaging.Core` | Message contracts, serializer, options, validation, and store abstractions |
+| `TransactionalMessaging.SqlServer` | SQL Server outbox and inbox stores |
+| `TransactionalMessaging.PostgreSql` | PostgreSQL outbox and inbox stores |
+| `TransactionalMessaging.Hosting` | Background dispatcher and outbox/inbox cleanup services |
 
-### Core package (required)
-```bash
+Target frameworks are .NET 8 and .NET 10. Install Core, one database provider, and Hosting when using the background services. The package IDs must be available from your configured NuGet feed:
+
+```powershell
 dotnet add package TransactionalMessaging.Core
-```
-
-### Database provider (choose one)
-```bash
-# For SQL Server
-dotnet add package TransactionalMessaging.SqlServer
-
-# For PostgreSQL
-dotnet add package TransactionalMessaging.PostgreSql
-```
-
-### Hosting package (for background dispatcher)
-```bash
+dotnet add package TransactionalMessaging.PostgreSql # or TransactionalMessaging.SqlServer
 dotnet add package TransactionalMessaging.Hosting
 ```
 
-**Framework support:** .NET 8.0 and .NET 10.0
+When developing from this checkout instead, add project references to the corresponding projects under `src/`.
 
-## Database Setup
+## Database schema
 
-Before using the library, create the required database tables in your database.
+Schema scripts are provided in the repository and must be applied before starting the stores or hosted services. They create tables and indexes; they are initial-schema scripts, not a migration runner.
 
-### SQL Server
+**PostgreSQL**
 
-Run `src/TransactionalMessaging.SqlServer/Schema/Outbox.sql` and `src/TransactionalMessaging.SqlServer/Schema/Inbox.sql`. These create the `[dbo].[TransactionalOutbox]` and `[dbo].[TransactionalInbox]` tables used by the provider.
+- `src/TransactionalMessaging.PostgreSql/Schema/Outbox.sql`
+- `src/TransactionalMessaging.PostgreSql/Schema/Inbox.sql`
 
-### PostgreSQL
+**SQL Server**
 
-Run `src/TransactionalMessaging.PostgreSql/Schema/Outbox.sql` and `src/TransactionalMessaging.PostgreSql/Schema/Inbox.sql`.
+- `src/TransactionalMessaging.SqlServer/Schema/Outbox.sql`
+- `src/TransactionalMessaging.SqlServer/Schema/Inbox.sql`
 
-## Quick Start
+The outbox schema stores message data, lifecycle state, retry time, claim token, worker ID, and lease expiration. The inbox schema stores the consumer scope/message key, optional payload fingerprint, and processing state. Apply schema changes to existing databases using your normal migration process; do not rerun the `CREATE TABLE` scripts as migrations.
 
-### 1. Register services
+## Register services
+
+Register Core, one provider, a publisher implementation, and the hosted services. `AddDispatcher` registers the outbox dispatcher and outbox cleanup service; `AddInboxCleanup` is separate.
 
 ```csharp
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using TransactionalMessaging.Core.Abstractions;
 using TransactionalMessaging.Hosting.Extensions;
 
 var builder = Host.CreateApplicationBuilder(args);
+var connectionString =
+    builder.Configuration.GetConnectionString("Messaging")
+    ?? throw new InvalidOperationException("Connection string 'Messaging' is required.");
 
 builder.Services
-    .AddTransactionalMessaging()
-    .UseSqlServer("your-connection-string")  // or .UsePostgreSql("your-connection-string")
-    .AddDispatcher()                          // Background publisher
-    .AddInboxCleanup();                       // Cleanup old processed messages
+    .AddTransactionalMessaging(
+        configureRetry: options =>
+        {
+            options.MaxAttempts = 20;
+        },
+        configureDispatcher: options =>
+        {
+            options.BatchSize = 100;
+            options.LeaseDuration = TimeSpan.FromMinutes(2);
+            options.MaxConcurrency = 8;
+        })
+    .UsePostgreSql(connectionString) // Or .UseSqlServer(connectionString)
+    .AddDispatcher()
+    .AddInboxCleanup();
 
-// Register your message publisher
-builder.Services.AddSingleton<IMessagePublisher, YourKafkaPublisher>();
+// Implement IMessagePublisher using your broker or transport.
+builder.Services.AddSingleton<IMessagePublisher, YourMessagePublisher>();
 
-var host = builder.Build();
-await host.RunAsync();
+await builder.Build().RunAsync();
 ```
 
-### 2. Apply database schema
+Keep connection strings and credentials in environment-specific configuration or a secret store, not source control. The provider registers `IOutboxStore` and `IInboxStore`; your application supplies `IMessagePublisher`.
 
-Run the SQL scripts for your provider:
+## Write an outbox message
 
-**SQL Server:** `src/TransactionalMessaging.SqlServer/Schema/Outbox.sql` and `src/TransactionalMessaging.SqlServer/Schema/Inbox.sql`
-**PostgreSQL:** `src/TransactionalMessaging.PostgreSql/Schema/Outbox.sql` and `src/TransactionalMessaging.PostgreSql/Schema/Inbox.sql`
-
-### 3. Publish messages transactionally
-
-`IOutboxStore.WriteAsync(OutboxMessage message, DbTransaction transaction, CancellationToken cancellationToken = default)` uses the connection owned by the supplied transaction. Payloads are `byte[]`; serialize JSON with `JsonSerializer.SerializeToUtf8Bytes`. The business methods below (`SaveOrderToDatabase` and `ProcessOrder`) are application code.
+Pass the same open database transaction used for business changes to `IOutboxStore.WriteAsync`. Commit only after both the business changes and outbox write succeed.
 
 ```csharp
-using TransactionalMessaging.Core.Abstractions;
-using TransactionalMessaging.Core.Models;
 using System.Text.Json;
 using Microsoft.Data.SqlClient;
+using TransactionalMessaging.Core.Abstractions;
+using TransactionalMessaging.Core.Models;
 
-public class OrderService
+public async Task CreateOrderAsync(
+    IOutboxStore outbox,
+    string connectionString,
+    Order order,
+    CancellationToken cancellationToken)
 {
-    private readonly IOutboxStore _outboxStore;
-    private readonly string _connectionString;
+    await using var connection = new SqlConnection(connectionString);
+    await connection.OpenAsync(cancellationToken);
+    await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
 
-    public OrderService(IOutboxStore outboxStore, string connectionString)
+    try
     {
-        _outboxStore = outboxStore;
-        _connectionString = connectionString;
+        await SaveOrderAsync(connection, transaction, order, cancellationToken); // Application code
+
+        var now = DateTime.UtcNow;
+        var message = new OutboxMessage
+        {
+            MessageId = Guid.NewGuid().ToString("N"),
+            MessageType = "orders.created",
+            MessageVersion = "1",
+            Payload = JsonSerializer.SerializeToUtf8Bytes(order),
+            ContentType = "application/json; charset=utf-8",
+            CorrelationId = order.CorrelationId,
+            CausationId = order.CausationId,
+            State = OutboxState.Pending,
+            AttemptCount = 0,
+            OccurredAt = now,
+            CreatedAt = now
+        };
+
+        await outbox.WriteAsync(message, transaction, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
     }
-
-    public async Task CreateOrderAsync(Order order)
+    catch
     {
-        await using var connection = new SqlConnection(_connectionString);
-        await connection.OpenAsync();
-        await using var transaction = await connection.BeginTransactionAsync();
-
-        try
-        {
-            // 1. Save business data
-            await SaveOrderToDatabase(order, connection, transaction);
-
-            // 2. Add message to outbox in SAME transaction
-            var message = new OutboxMessage
-            {
-                MessageId = Guid.NewGuid().ToString(),
-                MessageType = "OrderCreated",
-                MessageVersion = "1.0",
-                Payload = JsonSerializer.SerializeToUtf8Bytes(order),
-                ContentType = "application/json",
-                OccurredAt = DateTime.UtcNow,
-                CreatedAt = DateTime.UtcNow
-            };
-
-            await _outboxStore.WriteAsync(message, transaction);
-
-            // 3. Commit both together
-            await transaction.CommitAsync();
-            
-            // Message will be published by background dispatcher
-        }
-        catch
-        {
-            await transaction.RollbackAsync();
-            throw;
-        }
+        await transaction.RollbackAsync(cancellationToken);
+        throw;
     }
 }
 ```
 
-### 4. Handle incoming messages with deduplication
+`OutboxMessage.Payload` is a byte array. Core registers `IMessageSerializer` with a UTF-8 JSON implementation by default; applications can also serialize payloads themselves. `MessageValidator` is available for application-side checks. The store's `WriteAsync` method does not invoke it automatically.
+
+## Publisher contract and delivery lifecycle
+
+Implement `IMessagePublisher.PublishAsync` to map an `OutboxMessage` to your transport. Return `PublicationResult.Succeeded(message.MessageId)` after the transport acknowledges publication. For a known failure, return `PublicationResult.Failed(message.MessageId, errorCode, errorMessage, isRetryable)`. The dispatcher uses the retryable flag; unexpected exceptions are also treated as retryable.
+
+The dispatcher claims a bounded batch, publishes outside the database transaction, and completes each message using its claim token. On retryable failures it schedules a retry with exponential backoff and jitter; non-retryable failures or exhausted attempts are moved to `DeadLettered`. The default maximum is 20 attempts. Dead-lettered messages are retained for operator inspection.
+
+When a worker crashes before publishing, the row remains `Claimed`; it becomes eligible again when `ClaimedUntil` expires. A new claim gets a replacement token, fencing off the previous worker's later completion, retry, dead-letter, or lease-renewal operations. If the first worker published before crashing, redelivery is possible and expected under the at-least-once contract. The message's stored identity and payload remain unchanged.
+
+PostgreSQL uses `FOR UPDATE SKIP LOCKED`; SQL Server uses update/row locks with `READPAST`. These operations allow multiple dispatcher instances to compete without a separate distributed lock service.
+
+## Deduplicate incoming messages with the inbox
+
+Use the producer's message ID and a stable consumer scope. Reserve the inbox key, apply database business changes, and mark the inbox record completed in the **same transaction**.
 
 ```csharp
+using System.Security.Cryptography;
 using Microsoft.Data.SqlClient;
 using TransactionalMessaging.Core.Abstractions;
 using TransactionalMessaging.Core.Models;
 
-public class OrderConsumer
+public async Task HandleAsync(
+    IInboxStore inbox,
+    string connectionString,
+    string messageId,
+    byte[] payload,
+    CancellationToken cancellationToken)
 {
-    private readonly IInboxStore _inboxStore;
-    private readonly string _connectionString;
+    const string consumerScope = "orders-projection";
 
-    public OrderConsumer(IInboxStore inboxStore, string connectionString)
+    await using var connection = new SqlConnection(connectionString);
+    await connection.OpenAsync(cancellationToken);
+    await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+    try
     {
-        _inboxStore = inboxStore;
-        _connectionString = connectionString;
-    }
-
-    public async Task HandleMessageAsync(string messageId, string payload)
-    {
-        await using var connection = new SqlConnection(_connectionString);
-        await connection.OpenAsync();
-        await using var transaction = await connection.BeginTransactionAsync();
-
-        // Reserve the key in the same transaction as business effects
-        var inboxMessage = new InboxMessage
-        {
-            MessageId = messageId,
-            ConsumerScope = "order-service",
-            ReceivedAt = DateTime.UtcNow,
-            PayloadFingerprint = Convert.ToHexString(
-                System.Security.Cryptography.SHA256.HashData(
-                    System.Text.Encoding.UTF8.GetBytes(payload)))
-        };
-
-        bool reserved = await _inboxStore.TryReserveAsync(
-            inboxMessage,
-            transaction);
+        var reserved = await inbox.TryReserveAsync(
+            new InboxMessage
+            {
+                ConsumerScope = consumerScope,
+                MessageId = messageId,
+                PayloadFingerprint = Convert.ToHexString(SHA256.HashData(payload)),
+                State = InboxState.Reserved,
+                ReceivedAt = DateTime.UtcNow,
+                AttemptCount = 0
+            },
+            transaction,
+            cancellationToken);
 
         if (!reserved)
         {
-            // Duplicate message - skip processing
-            return;
+            await transaction.RollbackAsync(cancellationToken);
+            return; // Already reserved/completed for this consumer scope
         }
 
-        try
-        {
-            // Process the message
-            await ProcessOrder(payload, connection, transaction);
-
-            // Mark as completed
-            await _inboxStore.MarkCompletedAsync(
-                "order-service",
-                messageId,
-                transaction);
-
-            await transaction.CommitAsync();
-        }
-        catch
-        {
-            await transaction.RollbackAsync();
-            throw;
-        }
+        await ApplyBusinessChangesAsync(connection, transaction, payload, cancellationToken); // Application code
+        await inbox.MarkCompletedAsync(consumerScope, messageId, transaction, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+    catch
+    {
+        await transaction.RollbackAsync(cancellationToken);
+        throw;
     }
 }
 ```
 
-## Core Concepts
+The deduplication key is `(ConsumerScope, MessageId)`, so separate consumers can process the same message independently. If both the stored and incoming payload fingerprints are non-null, providers compare them ordinally; a mismatch throws `InvalidOperationException` and the transaction should be rolled back and investigated. If either fingerprint is null, only the key is checked. A duplicate reservation returns `false` regardless of the existing inbox state.
 
-### Transactional Outbox
-
-**Problem:** Publishing a message and updating the database are two separate operations. If your process crashes between them, data becomes inconsistent.
-
-**Solution:** Store the message in the database in the same transaction as your business data. A background dispatcher later publishes pending messages.
-
-**Guarantee:** If the database transaction commits, the message will eventually be published.
-
-**Limitation:** Messages may be published multiple times if the dispatcher crashes after publishing but before marking the message as sent.
-
-### Inbox Deduplication
-
-**Problem:** At-least-once delivery means consumers may receive the same message multiple times.
-
-**Solution:** Track received message IDs in a database inbox table using row-level locking. Only the first attempt to reserve a message ID succeeds. A reservation becomes durable when its transaction commits; rollback permits a later reservation.
-
-**Consumer scope:** Messages are deduplicated per `ConsumerScope` (e.g., "order-service"), allowing multiple consumers to process the same message ID independently.
-
-When both stored and incoming `PayloadFingerprint` values are non-null, both providers compare them using ordinal, case-sensitive equality. A mismatch throws `InvalidOperationException` to flag producer ID reuse; roll back and investigate instead of acknowledging it as an ordinary duplicate. If either value is null, only the key is checked. Fingerprints are supplied by the caller and are never overwritten by duplicate delivery.
-
-### Message States
-
-**Outbox states:**
-- `Pending` — Waiting to be published
-- `Claimed` — Currently being published (claimed by dispatcher)
-- `Published` — Successfully published
-- `DeadLettered` — Exhausted retries or encountered a permanent failure
-
-**Inbox states:**
-- `Reserved` — Message received, processing in progress
-- `Completed` — Processing finished successfully
-- `Failed` — Marked failed explicitly by the consumer
-
-### Row-Level Locking
-
-**SQL Server:** Uses `READPAST` hint to skip locked rows
-**PostgreSQL:** Uses `FOR UPDATE SKIP LOCKED` for queue-like concurrency
-
-This allows multiple dispatcher instances to run safely without distributed locking.
+Inbox deduplication protects effects in the transaction containing the inbox write. It cannot atomically cover a separate database or an external service. Use idempotency keys or another suitable mechanism for such effects.
 
 ## Configuration
 
-### Message Options
+Options are configured through `AddTransactionalMessaging` and hosting extensions.
+
+| Option group | Defaults |
+|---|---|
+| `DispatcherOptions` | Batch size 100; lease 2 minutes; polling 1 second; error backoff 10 seconds; concurrency up to 8; worker ID defaults to machine name plus process ID |
+| `RetryOptions` | 20 maximum attempts; 1-second initial delay; 5-minute maximum delay; multiplier 2; jitter enabled |
+| Outbox `CleanupOptions` | Enabled; retain Published rows 7 days; run hourly; batch size 1,000 |
+| `InboxCleanupOptions` | Enabled; retain Completed rows 30 days; run hourly; batch size 1,000 |
+| `MessageOptions` | Maximum payload 1 MiB; maximum headers 16 KiB; message ID length 128; message type length 256 |
+
+For example, configure cleanup retention with the hosting extensions:
 
 ```csharp
-builder.Services.AddTransactionalMessaging(
-    configureMessage: opts =>
+builder.Services
+    .AddTransactionalMessaging()
+    .UsePostgreSql(connectionString)
+    .AddDispatcher(options =>
     {
-        opts.DefaultMaxPayloadSize = 256 * 1024; // Default: 256 KiB
-        opts.MaxPayloadSize = 1024 * 1024;         // Hard ceiling: 1 MiB
-        opts.MaxHeadersSize = 16 * 1024;         // Default: 16 KiB
+        options.PublishedRetentionPeriod = TimeSpan.FromDays(14);
+        options.BatchSize = 500;
+    })
+    .AddInboxCleanup(options =>
+    {
+        options.CompletedRetentionPeriod = TimeSpan.FromDays(60);
     });
 ```
 
-### Retry Options
+Outbox cleanup deletes only old `Published` rows; it does not recover claims and does not delete `Pending`, `Claimed`, or `DeadLettered` rows. Claim recovery belongs to the dispatcher. Inbox cleanup deletes only old `Completed` records. Set inbox retention longer than the maximum plausible broker redelivery or replay window, or an old duplicate can be processed again after its inbox record is deleted.
 
-```csharp
-builder.Services.AddTransactionalMessaging(
-    configureRetry: opts =>
-    {
-        opts.MaxAttempts = 20;                  // Default: 20
-        opts.InitialDelay = TimeSpan.FromSeconds(1); // Default: 1s
-        opts.MaxDelay = TimeSpan.FromMinutes(5); // Default: 5m
-        opts.BackoffMultiplier = 2.0;           // Default: 2.0 (exponential)
-    });
+## Message validation and ordering metadata
+
+`MessageValidator.Validate` checks required message fields, configured payload/header limits, message ID/type lengths, and the consistency of `OrderingKey` and `OrderingSequence`. It is registered by Core but, like serialization, must be called by application code if desired; writing directly to an outbox store does not automatically invoke it.
+
+The library persists ordering metadata but the dispatcher does not enforce per-key ordering. Do not rely on `OrderingKey` or `OrderingSequence` alone to preserve event order; implement ordering at the application and transport layers as required.
+
+## Sample application
+
+`samples/TransactionalMessaging.Sample` is a .NET 8 console-host sample with an in-memory publisher. It demonstrates an outbox write, hosted dispatch, and inbox duplicate detection; the publisher is for demonstration and does not provide durable broker delivery.
+
+The sample reads `DatabaseProvider` (`SqlServer` by default) and the matching `ConnectionStrings:SqlServer` or `ConnectionStrings:PostgreSql` setting from configuration. Apply the matching outbox and inbox schemas before running it. Supply database credentials through user secrets or environment-specific configuration, not committed settings.
+
+```powershell
+dotnet run --project .\samples\TransactionalMessaging.Sample
 ```
 
-**Retry delay:** Exponential backoff capped at `MaxDelay`, with full jitter enabled by default (`UseJitter = true`).
+## Build and tests
 
-### Dispatcher Options
-
-```csharp
-builder.Services.AddTransactionalMessaging(
-    configureDispatcher: opts =>
-    {
-        opts.PollingInterval = TimeSpan.FromSeconds(1); // Default: 1s
-        opts.BatchSize = 100;                   // Default: 100
-        opts.LeaseDuration = TimeSpan.FromMinutes(2); // Default: 2m
-        opts.MaxConcurrency = 8;                // Default: min(ProcessorCount, 8)
-    });
+```powershell
+dotnet test .\TransactionalMessaging.sln --framework net8.0
+dotnet test .\TransactionalMessaging.sln --framework net10.0
 ```
 
-**Tuning:**
-- Reduce `PollingInterval` for lower latency
-- Increase `BatchSize` for higher throughput
-- Adjust `LeaseDuration` based on your publish latency
-- Set `MaxConcurrency` based on available resources
+The PostgreSQL and SQL Server integration-test projects require dedicated disposable databases. Configure `POSTGRESQL_TEST_CONNECTION` and `SQLSERVER_TEST_CONNECTION` respectively. The integration tests drop/recreate their outbox or inbox tables; SQL Server test cleanup can drop the configured test database. **Never point these tests at production or any database containing data you need.** If the connection variable is unset, the corresponding integration tests are skipped.
 
-## Usage
+## Project status and license
 
-### Publishing Messages
-
-See the complete example in `samples/TransactionalMessaging.Sample/Program.cs`:
-
-```csharp
-static async Task DemonstrateOutboxPatternAsync(IServiceProvider services, string connString)
-{
-    var outboxStore = services.GetRequiredService<IOutboxStore>();
-    
-    await using var connection = new SqlConnection(connString);
-    await connection.OpenAsync();
-    await using var transaction = await connection.BeginTransactionAsync();
-
-    Console.WriteLine("[Business] Processing order...");
-    
-    // Simulate business operation here
-    
-    var message = new OutboxMessage
-    {
-        MessageId = Guid.NewGuid().ToString(),
-        MessageType = "OrderCreated",
-        MessageVersion = "1.0",
-        Payload = JsonSerializer.SerializeToUtf8Bytes(new { OrderId = 12345 }),
-        ContentType = "application/json",
-        CorrelationId = "correlation-123",
-        OrderingKey = "customer-67890",
-        OccurredAt = DateTime.UtcNow,
-        CreatedAt = DateTime.UtcNow
-    };
-
-    await outboxStore.WriteAsync(message, transaction);
-    Console.WriteLine($"[Outbox] Message {message.MessageId} added to outbox");
-    
-    await transaction.CommitAsync();
-    Console.WriteLine("[Business] Order committed successfully");
-}
-```
-
-### Implementing IMessagePublisher
-
-```csharp
-public class KafkaMessagePublisher : IMessagePublisher
-{
-    private readonly IProducer<string, string> _producer;
-
-    public KafkaMessagePublisher(IProducer<string, string> producer)
-    {
-        _producer = producer;
-    }
-
-    public async Task<PublicationResult> PublishAsync(
-        OutboxMessage message, 
-        CancellationToken cancellationToken = default)
-    {
-        await _producer.ProduceAsync(
-            topic: message.MessageType,
-            new Message<string, string>
-            {
-                Key = message.OrderingKey,
-                Value = Encoding.UTF8.GetString(message.Payload),
-                Headers = new Headers
-                {
-                    { "MessageId", Encoding.UTF8.GetBytes(message.MessageId) },
-                    { "CorrelationId", Encoding.UTF8.GetBytes(message.CorrelationId ?? "") }
-                }
-            },
-            cancellationToken);
-
-        return PublicationResult.Succeeded(message.MessageId);
-    }
-}
-```
-
-## Safety and Limitations
-
-### Duplicate Messages
-
-**Reality:** Messages can be published more than once after crashes or network issues.
-
-**Your responsibility:** Make your message handlers idempotent. Use the inbox pattern to track processed message IDs.
-
-**Example of unsafe handler:**
-```csharp
-// ❌ UNSAFE - can charge customer twice
-async Task ProcessPayment(PaymentMessage msg)
-{
-    await _paymentGateway.ChargeAsync(msg.Amount);
-}
-```
-
-**Transactional handler:** Use the inbox example above to commit the reservation, database business effects, and completion together. External effects such as charging a payment gateway need their own idempotency key; a database transaction cannot roll them back.
-
-### Message Ordering
-
-**Single key:** Messages with the same `OrderingKey` are processed in sequence by a single dispatcher instance.
-
-**Different keys:** No ordering guarantee across different ordering keys.
-
-**Partition assignment:** Order is preserved only if your message broker also preserves order (e.g., Kafka partition assignment).
-
-### Security Considerations
-
-**Payload size limits:** Enforced to prevent denial-of-service via large messages.
-
-**SQL injection:** All queries use parameterized SQL. Never concatenate user input into raw SQL.
-
-**Secrets in messages:** Never put credentials or sensitive keys in message payloads. Use secure vaults and reference them by ID.
-
-### Recovery Scenarios
-
-**Dispatcher crash before publish:**
-- Message remains in `Pending` state
-- Next dispatcher poll will claim and publish it
-- No data loss
-
-**Dispatcher crash after publish:**
-- Message stays in `Claimed` state
-- After `LeaseDuration`, lease expires
-- Another dispatcher republishes it
-- **Result:** Duplicate message (consumer must handle)
-
-**Database failure during commit:**
-- Transaction rolls back
-- Neither business data nor message are saved
-- No inconsistency
-
-## Sample App
-
-**Path:** `samples/TransactionalMessaging.Sample`
-
-**Prerequisites:**
-- .NET 8.0 SDK
-- SQL Server LocalDB (included with Visual Studio)
-- Database schema applied (run `src/TransactionalMessaging.SqlServer/Schema/Outbox.sql` and `src/TransactionalMessaging.SqlServer/Schema/Inbox.sql`)
-
-**Run the sample:**
-```bash
-cd samples/TransactionalMessaging.Sample
-dotnet run
-```
-
-**What it demonstrates:**
-1. Transactional outbox write (business transaction + message)
-2. Background dispatcher publishing messages
-3. Inbox deduplication (second attempt rejected)
-
-**Expected output:**
-```
-=== TransactionalMessaging Sample ===
-
-Prerequisites:
-  - SQL Server LocalDB installed
-  - Run schema scripts from src/TransactionalMessaging.SqlServer/Schema/
-
-[Setup] Database 'TransactionalMessagingDemo' ready
-
-=== Demonstrating Outbox Pattern ===
-
-[Business] Processing order...
-[Outbox] Message 3fa23c8d-... added to outbox
-[Business] Order committed successfully
-
-[Host] Starting background services...
-[Publisher] Publishing message 3fa23c8d-... to topic 'orders.created'
-
-=== Demonstrating Inbox Deduplication ===
-
-[Inbox] First attempt: Message 7b91fa42-... reserved successfully
-[Business] Processing incoming message...
-[Inbox] First attempt: Message marked as completed
-[Inbox] Second attempt: Duplicate message 7b91fa42-... rejected ✓
-
-[Host] Press Ctrl+C to stop...
-```
-
-## Testing & Compatibility
-
-### Running Tests
-
-**Unit tests:**
-```bash
-dotnet test tests/TransactionalMessaging.Core.Tests
-```
-
-**Integration tests (require databases):**
-```bash
-# SQL Server (requires LocalDB)
-dotnet test tests/TransactionalMessaging.SqlServer.IntegrationTests
-
-# PostgreSQL (requires PostgreSQL server)
-dotnet test tests/TransactionalMessaging.PostgreSql.IntegrationTests
-```
-
-**All tests:**
-```bash
-dotnet test
-```
-
-Integration tests skip automatically if the database is not available, with clear prerequisite messages.
-
-### Framework Compatibility
-
-- **.NET 8.0** — Fully supported
-- **.NET 10.0** — Fully supported
-
-### Database Compatibility
-
-- **SQL Server 2016+** — Tested with LocalDB and SQL Server 2019/2022
-- **PostgreSQL 11+** — Tested with PostgreSQL 14/15
-
-## Versioning & License
-
-**Version:** 1.0.0 (Stage 0 / V1 implementation)
-
-**License:** Not specified. Contact repository owner for licensing terms.
-
-**Project status:** Active development. API is subject to change before stable 1.0 release.
-
-## Contributing
-
-This is a private project. Contact the repository owner for contribution guidelines.
-
----
-
-**Note:** This library provides infrastructure for reliable message publishing. It does not replace proper message broker selection, monitoring, or operational practices. Always test failure scenarios in your specific environment before production use.
+The API is under active development and may change before a stable 1.0 release. No license is specified in this repository; contact the repository owner for licensing terms.
