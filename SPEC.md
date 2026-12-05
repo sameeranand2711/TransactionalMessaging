@@ -29,7 +29,7 @@ After the actual DI API and console sample compile and run, update `README.md` w
 6. **Usage** — one or two realistic tasks tied to runnable sample files.
 7. **Safety and limitations** — duplicate/collision/security/recovery caveats next to relevant examples.
 8. **Sample app** — exact path, prerequisites, `dotnet run` command and expected output.
-9. **Testing & compatibility** — .NET 8/10, how to run checks; no invented benchmark claims.
+9. **Testing & compatibility** — .NET 10, how to run checks; no invented benchmark claims.
 10. **Versioning/license** — only verified metadata, no invented license.
 
 README acceptance: every referenced public API, command, path, package ID, and option must be verified against implementation and/or compiled sample. Neither imaginary snippets nor code copied from old designs qualify. All examples use dummy/demo data, never secrets. This README must be complete **last**, after DI/sample are validated. The release readiness gate fails when documentation is stale or speculative.
@@ -45,7 +45,7 @@ README acceptance: every referenced public API, command, path, package ID, and o
 
 `TransactionalMessaging` provides a reliable bridge between a local business transaction and asynchronous message publication using the Transactional Outbox pattern, plus inbox/deduplication support for consumers.
 
-V1 targets **.NET 8 and .NET 10**.
+V1 targets **.NET 10**.
 
 The library's default and documented delivery model is:
 
