@@ -35,10 +35,14 @@ CREATE TABLE transactional_outbox
     CONSTRAINT pk_transactional_outbox PRIMARY KEY (message_id)
 );
 
--- Index for claiming pending messages using FOR UPDATE SKIP LOCKED
+-- Indexes for claiming due pending messages and reclaiming expired leases.
 CREATE INDEX ix_transactional_outbox_claim
     ON transactional_outbox (state, next_attempt_at)
     WHERE state = 0; -- Pending only
+
+CREATE INDEX ix_transactional_outbox_expired_claim
+    ON transactional_outbox (claimed_until)
+    WHERE state = 1; -- Claimed only
 
 -- Index for cleanup of published messages
 CREATE INDEX ix_transactional_outbox_cleanup

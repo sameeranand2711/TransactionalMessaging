@@ -2,7 +2,7 @@
 
 ## Overview
 
-V1 (v1.0.0-rc.1) provides the core transactional outbox/inbox pattern with SQL Server and PostgreSQL support, basic dispatcher, and cleanup services. V2 will focus on production-readiness enhancements, observability, resilience, and ecosystem integration.
+V1 (v1.0.0-rc.2) provides the core transactional outbox/inbox pattern with SQL Server and PostgreSQL support, basic dispatcher, and cleanup services. V2 will focus on production-readiness enhancements, observability, resilience, and ecosystem integration.
 
 ## V2 Goals
 
@@ -453,7 +453,7 @@ Phase 5: DX (v1.5.0)
 
 ## Version Timeline
 
-- **v1.0.0** (GA): Merge current v1.0.0-rc.1 PRs
+- **v1.0.0** (GA): Merge current v1.0.0-rc.2 PRs
 - **v1.1.0** (Q1): Observability & Diagnostics
 - **v1.2.0** (Q2): Resilience & Recovery
 - **v1.3.0** (Q3): Performance & Scalability

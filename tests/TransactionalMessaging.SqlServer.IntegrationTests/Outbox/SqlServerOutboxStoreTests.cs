@@ -134,18 +134,107 @@ public class SqlServerOutboxStoreTests : IDisposable
         Assert.False(success, "Should fail with invalid claim token - fencing protection");
     }
 
-    private static OutboxMessage CreateTestMessage() => new()
+    [RequiresSqlServer]
+    public async Task ClaimBatchAsync_ReclaimsExpiredLeaseAndFencesPreviousOwner()
+    {
+        await EnsureSchemaAsync();
+
+        var message = CreateTestMessage();
+        await InsertMessageAsync(message);
+
+        var initialClaim = await _store.ClaimBatchAsync(
+            DateTime.UtcNow,
+            "worker-a",
+            1,
+            TimeSpan.FromMinutes(2));
+        var originallyClaimed = Assert.Single(initialClaim.Messages);
+
+        var activeClaimAttempt = await _store.ClaimBatchAsync(
+            DateTime.UtcNow,
+            "worker-b",
+            1,
+            TimeSpan.FromMinutes(2));
+        Assert.Empty(activeClaimAttempt.Messages);
+
+        await ExpireLeaseAsync(message.MessageId);
+
+        var reclaimed = await _store.ClaimBatchAsync(
+            DateTime.UtcNow,
+            "worker-b",
+            1,
+            TimeSpan.FromMinutes(2));
+        var reclaimedMessage = Assert.Single(reclaimed.Messages);
+
+        Assert.NotEqual(initialClaim.ClaimToken, reclaimed.ClaimToken);
+        Assert.Equal(originallyClaimed.MessageId, reclaimedMessage.MessageId);
+        Assert.Equal(originallyClaimed.Payload, reclaimedMessage.Payload);
+        Assert.Equal(originallyClaimed.CorrelationId, reclaimedMessage.CorrelationId);
+        Assert.Equal(originallyClaimed.CausationId, reclaimedMessage.CausationId);
+
+        Assert.False(await _store.MarkPublishedAsync(
+            message.MessageId, initialClaim.ClaimToken, DateTime.UtcNow));
+        Assert.False(await _store.ScheduleRetryAsync(
+            message.MessageId, initialClaim.ClaimToken, DateTime.UtcNow, 1, "stale", "stale"));
+        Assert.False(await _store.MoveToDeadLetterAsync(
+            message.MessageId, initialClaim.ClaimToken, "stale", "stale"));
+        Assert.False(await _store.RenewLeaseAsync(
+            message.MessageId, initialClaim.ClaimToken, DateTime.UtcNow.AddMinutes(2)));
+
+        Assert.True(await _store.MarkPublishedAsync(
+            message.MessageId, reclaimed.ClaimToken, DateTime.UtcNow));
+
+        var afterPublication = await _store.ClaimBatchAsync(
+            DateTime.UtcNow.AddMinutes(3),
+            "worker-c",
+            1,
+            TimeSpan.FromMinutes(2));
+        Assert.Empty(afterPublication.Messages);
+    }
+
+    [RequiresSqlServer]
+    public async Task ClaimBatchAsync_DoesNotClaimPendingMessageBeforeScheduledTime()
+    {
+        await EnsureSchemaAsync();
+
+        var message = CreateTestMessage(DateTime.UtcNow.AddHours(1));
+        await InsertMessageAsync(message);
+
+        var result = await _store.ClaimBatchAsync(
+            DateTime.UtcNow,
+            "test-worker",
+            1,
+            TimeSpan.FromMinutes(2));
+
+        Assert.Empty(result.Messages);
+    }
+
+    private static OutboxMessage CreateTestMessage(DateTime? nextAttemptAt = null) => new()
     {
         MessageId = Guid.NewGuid().ToString("N"),
         MessageType = "test.event",
         MessageVersion = "1",
         Payload = System.Text.Encoding.UTF8.GetBytes("{}"),
         ContentType = "application/json",
+        CorrelationId = Guid.NewGuid().ToString("N"),
+        CausationId = Guid.NewGuid().ToString("N"),
         State = OutboxState.Pending,
         AttemptCount = 0,
+        NextAttemptAt = nextAttemptAt,
         OccurredAt = DateTime.UtcNow,
         CreatedAt = DateTime.UtcNow
     };
+
+    private async Task ExpireLeaseAsync(string messageId)
+    {
+        using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync();
+        using var command = new SqlCommand(
+            "UPDATE [dbo].[TransactionalOutbox] SET [ClaimedUntil] = @ExpiredAt WHERE [MessageId] = @MessageId",
+            connection);
+        command.Parameters.AddWithValue("@ExpiredAt", DateTime.UtcNow.AddMinutes(-1));
+        command.Parameters.AddWithValue("@MessageId", messageId);
+        Assert.Equal(1, await command.ExecuteNonQueryAsync());
+    }
 
     private async Task InsertMessageAsync(OutboxMessage message)
     {

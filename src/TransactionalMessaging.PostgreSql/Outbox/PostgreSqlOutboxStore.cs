@@ -96,8 +96,11 @@ public sealed class PostgreSqlOutboxStore : IOutboxStore
                 SELECT message_id
                 FROM transactional_outbox
                 WHERE
-                    state = 0 -- Pending
-                    AND (next_attempt_at IS NULL OR next_attempt_at <= @now)
+                    (
+                        (state = 0 AND (next_attempt_at IS NULL OR next_attempt_at <= @now))
+                        OR
+                        (state = 1 AND claimed_until <= @now)
+                    )
                 ORDER BY created_at
                 LIMIT @batch_size
                 FOR UPDATE SKIP LOCKED

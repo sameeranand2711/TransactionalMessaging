@@ -33,6 +33,11 @@ CREATE NONCLUSTERED INDEX [IX_TransactionalOutbox_Claim]
     INCLUDE ([MessageId], [OrderingKey])
     WHERE [State] = 0;
 
+CREATE NONCLUSTERED INDEX [IX_TransactionalOutbox_ExpiredClaim]
+    ON [dbo].[TransactionalOutbox] ([ClaimedUntil])
+    INCLUDE ([MessageId])
+    WHERE [State] = 1;
+
 CREATE NONCLUSTERED INDEX [IX_TransactionalOutbox_Cleanup]
     ON [dbo].[TransactionalOutbox] ([State], [PublishedAt])
     WHERE [State] = 2;

@@ -107,8 +107,11 @@ public sealed class SqlServerOutboxStore : IOutboxStore
                 INSERTED.[OccurredAt], INSERTED.[CreatedAt], INSERTED.[PublishedAt],
                 INSERTED.[LastErrorCode], INSERTED.[LastErrorSummary]
             WHERE
-                [State] = 0 -- Pending
-                AND ([NextAttemptAt] IS NULL OR [NextAttemptAt] <= @Now)";
+                (
+                    ([State] = 0 AND ([NextAttemptAt] IS NULL OR [NextAttemptAt] <= @Now))
+                    OR
+                    ([State] = 1 AND [ClaimedUntil] <= @Now)
+                )";
 
         using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync(cancellationToken);

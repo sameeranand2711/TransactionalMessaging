@@ -42,6 +42,10 @@ CREATE TABLE transactional_outbox
 CREATE INDEX ix_transactional_outbox_state_next_attempt
     ON transactional_outbox (state, next_attempt_at);
 
+CREATE INDEX ix_transactional_outbox_expired_claim
+    ON transactional_outbox (claimed_until)
+    WHERE state = 1;
+
 CREATE INDEX ix_transactional_outbox_published_at
     ON transactional_outbox (published_at)
     WHERE state = 2;

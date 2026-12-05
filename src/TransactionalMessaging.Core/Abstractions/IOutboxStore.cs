@@ -21,7 +21,7 @@ public interface IOutboxStore
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Claims a batch of pending messages for processing.
+    /// Claims a batch of due pending messages or messages with expired leases for processing.
     /// Uses provider-specific row locking to ensure each message is claimed by only one worker.
     /// This operation completes in a short transaction and does not hold locks during publication.
     /// </summary>
