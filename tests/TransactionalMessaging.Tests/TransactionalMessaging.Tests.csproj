@@ -21,8 +21,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\TransactionalMessaging.Core\TransactionalMessaging.Core.csproj" />
-    <ProjectReference Include="..\..\src\TransactionalMessaging.Hosting\TransactionalMessaging.Hosting.csproj" />
+    <ProjectReference Include="..\..\src\TransactionalMessaging\TransactionalMessaging.csproj" />
     <ProjectReference Include="..\..\src\TransactionalMessaging.PostgreSql\TransactionalMessaging.PostgreSql.csproj" />
     <ProjectReference Include="..\..\src\TransactionalMessaging.SqlServer\TransactionalMessaging.SqlServer.csproj" />
   </ItemGroup>

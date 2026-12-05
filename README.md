@@ -2,7 +2,7 @@
 
 TransactionalMessaging is a .NET library for implementing the transactional outbox and inbox patterns with SQL Server or PostgreSQL. It stores publication intent in the same local database transaction as business state, dispatches messages through an application-provided publisher, and lets consumers deduplicate deliveries in their own database transactions.
 
-All four packages use version `1.0.0-rc.3`.
+All five packages use version `1.0.0-rc.4`.
 
 ## Guarantees and limitations
 
@@ -16,10 +16,11 @@ This is not exactly-once publication. Fencing cannot undo an external publish al
 
 ## Projects and installation
 
-The repository contains four package projects:
+The repository contains five package projects:
 
 | Package | Purpose |
 |---|---|
+| `TransactionalMessaging` | Aggregate package for Core and Hosting, with compatibility type forwarders |
 | `TransactionalMessaging.Core` | Message contracts, serializer, options, validation, and store abstractions |
 | `TransactionalMessaging.SqlServer` | SQL Server outbox and inbox stores |
 | `TransactionalMessaging.PostgreSql` | PostgreSQL outbox and inbox stores |
@@ -28,12 +29,21 @@ The repository contains four package projects:
 Target frameworks are .NET 8 and .NET 10. Install Core, one database provider, and Hosting when using the background services. The package IDs must be available from your configured NuGet feed:
 
 ```powershell
-dotnet add package TransactionalMessaging.Core --version 1.0.0-rc.3
-dotnet add package TransactionalMessaging.PostgreSql --version 1.0.0-rc.3 # or TransactionalMessaging.SqlServer
-dotnet add package TransactionalMessaging.Hosting --version 1.0.0-rc.3
+dotnet add package TransactionalMessaging.Core --version 1.0.0-rc.4
+dotnet add package TransactionalMessaging.PostgreSql --version 1.0.0-rc.4 # or TransactionalMessaging.SqlServer
+dotnet add package TransactionalMessaging.Hosting --version 1.0.0-rc.4
 ```
 
 When developing from this checkout instead, add project references to the corresponding projects under `src/`.
+
+Alternatively, install `TransactionalMessaging` and one database provider. The aggregate package brings in Core and Hosting as dependencies:
+
+```powershell
+dotnet add package TransactionalMessaging --version 1.0.0-rc.4
+dotnet add package TransactionalMessaging.PostgreSql --version 1.0.0-rc.4 # or TransactionalMessaging.SqlServer
+```
+
+`TransactionalMessaging.dll` forwards the public Core and Hosting types to their component assemblies, preserving resolution for consumers referencing those type names through the aggregate assembly. Namespaces and service registration stay the same; database providers are installed separately.
 
 ## Database schema
 
@@ -303,4 +313,4 @@ The PostgreSQL and SQL Server integration-test projects require dedicated dispos
 
 ## Project status and license
 
-This project is released as `1.0.0-rc.3` and remains prerelease software; public APIs may change before a stable 1.0 release. The repository is licensed under the MIT License; see [LICENSE](./LICENSE).
+This project is released as `1.0.0-rc.4` and remains prerelease software; public APIs may change before a stable 1.0 release. The repository is licensed under the MIT License; see [LICENSE](./LICENSE).
