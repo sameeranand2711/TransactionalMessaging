@@ -4,6 +4,8 @@ using System.Text.Json;
 using Microsoft.Data.SqlClient;
 using TransactionalMessaging.Core.Abstractions;
 using TransactionalMessaging.Core.Models;
+using TransactionalMessaging.Core.Options;
+using TransactionalMessaging.Core.Validation;
 
 namespace TransactionalMessaging.SqlServer.Outbox;
 
@@ -14,10 +16,17 @@ namespace TransactionalMessaging.SqlServer.Outbox;
 public sealed class SqlServerOutboxStore : IOutboxStore
 {
     private readonly string _connectionString;
+    private readonly MessageValidator _messageValidator;
 
     public SqlServerOutboxStore(string connectionString)
+        : this(connectionString, new MessageValidator(new MessageOptions()))
+    {
+    }
+
+    public SqlServerOutboxStore(string connectionString, MessageValidator messageValidator)
     {
         _connectionString = connectionString ?? throw new ArgumentNullException(nameof(connectionString));
+        _messageValidator = messageValidator ?? throw new ArgumentNullException(nameof(messageValidator));
     }
 
     public async Task WriteAsync(
@@ -27,6 +36,7 @@ public sealed class SqlServerOutboxStore : IOutboxStore
     {
         ArgumentNullException.ThrowIfNull(message);
         ArgumentNullException.ThrowIfNull(transaction);
+        _messageValidator.Validate(message);
 
         var sqlTransaction = transaction as SqlTransaction
             ?? throw new ArgumentException("Transaction must be a SqlTransaction.", nameof(transaction));
@@ -220,6 +230,7 @@ public sealed class SqlServerOutboxStore : IOutboxStore
             UPDATE [dbo].[TransactionalOutbox]
             SET
                 [State] = 3, -- DeadLettered
+                [AttemptCount] = [AttemptCount] + 1,
                 [LastErrorCode] = @ErrorCode,
                 [LastErrorSummary] = @ErrorSummary,
                 [ClaimToken] = NULL,

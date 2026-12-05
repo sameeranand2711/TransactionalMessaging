@@ -1,4 +1,5 @@
 using Microsoft.Data.SqlClient;
+using TransactionalMessaging.Core.Exceptions;
 using TransactionalMessaging.Core.Models;
 using TransactionalMessaging.SqlServer.Outbox;
 using Xunit;
@@ -208,9 +209,39 @@ public class SqlServerOutboxStoreTests : IDisposable
         Assert.Empty(result.Messages);
     }
 
-    private static OutboxMessage CreateTestMessage(DateTime? nextAttemptAt = null) => new()
+    [RequiresSqlServer]
+    public async Task WriteAsync_InvalidMessage_IsRejectedBeforeInsert()
     {
-        MessageId = Guid.NewGuid().ToString("N"),
+        await EnsureSchemaAsync();
+
+        var message = CreateTestMessage(messageId: "");
+        using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync();
+        using var transaction = connection.BeginTransaction();
+
+        await Assert.ThrowsAsync<MessageValidationException>(
+            () => _store.WriteAsync(message, transaction));
+    }
+
+    [RequiresSqlServer]
+    public async Task MoveToDeadLetterAsync_IncrementsFinalAttemptCount()
+    {
+        await EnsureSchemaAsync();
+
+        var message = CreateTestMessage();
+        await InsertMessageAsync(message);
+        var claim = await _store.ClaimBatchAsync(
+            DateTime.UtcNow, "test-worker", 1, TimeSpan.FromMinutes(2));
+        Assert.Single(claim.Messages);
+
+        Assert.True(await _store.MoveToDeadLetterAsync(
+            message.MessageId, claim.ClaimToken, "PERMANENT", "terminal failure"));
+        Assert.Equal(1, await GetAttemptCountAsync(message.MessageId));
+    }
+
+    private static OutboxMessage CreateTestMessage(DateTime? nextAttemptAt = null, string? messageId = null) => new()
+    {
+        MessageId = messageId ?? Guid.NewGuid().ToString("N"),
         MessageType = "test.event",
         MessageVersion = "1",
         Payload = System.Text.Encoding.UTF8.GetBytes("{}"),
@@ -257,23 +288,40 @@ public class SqlServerOutboxStoreTests : IDisposable
         return count > 0;
     }
 
+    private async Task<int> GetAttemptCountAsync(string messageId)
+    {
+        using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync();
+        using var command = new SqlCommand(
+            "SELECT [AttemptCount] FROM [dbo].[TransactionalOutbox] WHERE [MessageId] = @MessageId",
+            connection);
+        command.Parameters.AddWithValue("@MessageId", messageId);
+        return (int)(await command.ExecuteScalarAsync() ?? -1);
+    }
+
     private async Task EnsureSchemaAsync()
     {
         if (_schemaCreated) return;
 
-        using var connection = new SqlConnection(_connectionString);
-        await connection.OpenAsync();
-
-        // Create database if it doesn't exist
-        var dbName = connection.Database;
-        using (var masterConnection = new SqlConnection(_connectionString.Replace(dbName, "master")))
+        var connectionStringBuilder = new SqlConnectionStringBuilder(_connectionString);
+        var databaseName = connectionStringBuilder.InitialCatalog;
+        connectionStringBuilder.InitialCatalog = "master";
+        using (var masterConnection = new SqlConnection(connectionStringBuilder.ConnectionString))
         {
             await masterConnection.OpenAsync();
             using var checkCmd = new SqlCommand(
-                $"IF NOT EXISTS(SELECT * FROM sys.databases WHERE name = '{dbName}') CREATE DATABASE [{dbName}]",
+                @"IF DB_ID(@DatabaseName) IS NULL
+                  BEGIN
+                      DECLARE @CreateDatabase nvarchar(max) = N'CREATE DATABASE ' + QUOTENAME(@DatabaseName);
+                      EXEC sp_executesql @CreateDatabase;
+                  END",
                 masterConnection);
+            checkCmd.Parameters.AddWithValue("@DatabaseName", databaseName);
             await checkCmd.ExecuteNonQueryAsync();
         }
+
+        using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync();
 
         // Drop and recreate table for clean test state
         using var dropCmd = new SqlCommand(
@@ -303,27 +351,22 @@ public class SqlServerOutboxStoreTests : IDisposable
 
     public void Dispose()
     {
-        // Cleanup: drop test database
-        try
-        {
-            var dbName = new SqlConnectionStringBuilder(_connectionString).InitialCatalog;
-            var masterConnectionString = _connectionString.Replace(dbName, "master");
+        var connectionStringBuilder = new SqlConnectionStringBuilder(_connectionString);
+        var databaseName = connectionStringBuilder.InitialCatalog;
+        connectionStringBuilder.InitialCatalog = "master";
 
-            using var connection = new SqlConnection(masterConnectionString);
-            connection.Open();
+        using var connection = new SqlConnection(connectionStringBuilder.ConnectionString);
+        connection.Open();
 
-            using var cmd = new SqlCommand(
-                $@"IF EXISTS(SELECT * FROM sys.databases WHERE name = '{dbName}')
-                BEGIN
-                    ALTER DATABASE [{dbName}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
-                    DROP DATABASE [{dbName}];
-                END",
-                connection);
-            cmd.ExecuteNonQuery();
-        }
-        catch
-        {
-            // Best effort cleanup
-        }
+        using var cmd = new SqlCommand(
+            @"IF DB_ID(@DatabaseName) IS NOT NULL
+              BEGIN
+                  DECLARE @DropDatabase nvarchar(max) =
+                      N'ALTER DATABASE ' + QUOTENAME(@DatabaseName) + N' SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE ' + QUOTENAME(@DatabaseName);
+                  EXEC sp_executesql @DropDatabase;
+              END",
+            connection);
+        cmd.Parameters.AddWithValue("@DatabaseName", databaseName);
+        cmd.ExecuteNonQuery();
     }
 }

@@ -28,13 +28,13 @@ public static class TransactionalMessagingServiceCollectionExtensions
         configureMessage?.Invoke(messageOptions);
         services.TryAddSingleton(messageOptions);
 
-        var retryOptions = new RetryOptions();
-        configureRetry?.Invoke(retryOptions);
-        services.TryAddSingleton(retryOptions);
+        services.AddOptions<RetryOptions>();
+        if (configureRetry != null)
+            services.Configure(configureRetry);
 
-        var dispatcherOptions = new DispatcherOptions();
-        configureDispatcher?.Invoke(dispatcherOptions);
-        services.TryAddSingleton(dispatcherOptions);
+        services.AddOptions<DispatcherOptions>();
+        if (configureDispatcher != null)
+            services.Configure(configureDispatcher);
 
         // Register core services
         services.TryAddSingleton<IMessageSerializer, JsonMessageSerializer>();

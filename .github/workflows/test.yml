@@ -1,0 +1,87 @@
+name: build-and-test
+
+on:
+  push:
+    branches: [main, "hardening/**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        framework: [net8.0, net10.0]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - name: Start disposable database instances
+        shell: bash
+        run: |
+          set -euo pipefail
+          pg_password="$(openssl rand -hex 20)"
+          sql_password="Aa1!$(openssl rand -hex 20)"
+          echo "::add-mask::$pg_password"
+          echo "::add-mask::$sql_password"
+
+          docker run --rm --detach --name tm-postgres \
+            --publish 5432:5432 \
+            --env POSTGRES_USER=postgres \
+            --env POSTGRES_PASSWORD="$pg_password" \
+            --env POSTGRES_DB=TransactionalMessagingTests \
+            postgres:16
+
+          docker run --rm --detach --name tm-sqlserver \
+            --publish 1433:1433 \
+            --env ACCEPT_EULA=Y \
+            --env MSSQL_PID=Developer \
+            --env MSSQL_SA_PASSWORD="$sql_password" \
+            mcr.microsoft.com/mssql/server:2022-latest
+
+          echo "POSTGRESQL_TEST_CONNECTION=Host=127.0.0.1;Port=5432;Database=TransactionalMessagingTests;Username=postgres;Password=$pg_password" >> "$GITHUB_ENV"
+          echo "SQLSERVER_TEST_CONNECTION=Server=127.0.0.1,1433;Database=TransactionalMessagingTests;User Id=sa;Password=$sql_password;TrustServerCertificate=True;Encrypt=False" >> "$GITHUB_ENV"
+
+          postgres_ready=0
+          for attempt in {1..60}; do
+            if docker exec tm-postgres pg_isready -U postgres -d TransactionalMessagingTests >/dev/null 2>&1; then
+              postgres_ready=1
+              break
+            fi
+            sleep 2
+          done
+          if [[ "$postgres_ready" -ne 1 ]]; then
+            docker logs tm-postgres
+            exit 1
+          fi
+
+          sqlserver_ready=0
+          for attempt in {1..60}; do
+            if docker logs tm-sqlserver 2>&1 | grep -q "ready for client connections"; then
+              sqlserver_ready=1
+              break
+            fi
+            sleep 2
+          done
+          if [[ "$sqlserver_ready" -ne 1 ]]; then
+            docker logs tm-sqlserver
+            exit 1
+          fi
+
+      - name: Restore
+        run: dotnet restore TransactionalMessaging.sln
+
+      - name: Test ${{ matrix.framework }}
+        run: dotnet test TransactionalMessaging.sln --no-restore --configuration Release --framework ${{ matrix.framework }}

@@ -2,6 +2,8 @@
 
 TransactionalMessaging is a .NET library for implementing the transactional outbox and inbox patterns with SQL Server or PostgreSQL. It stores publication intent in the same local database transaction as business state, dispatches messages through an application-provided publisher, and lets consumers deduplicate deliveries in their own database transactions.
 
+All four packages use version `1.0.0-rc.3`.
+
 ## Guarantees and limitations
 
 - **Atomic outbox write:** committing the business transaction also commits the outbox row; rolling it back removes both.
@@ -10,7 +12,7 @@ TransactionalMessaging is a .NET library for implementing the transactional outb
 - **Stable redelivery identity:** reclaiming updates claim/lease fields, not the message ID, type, version, payload, headers, correlation ID, or causation ID stored in the row.
 - **Inbox deduplication:** a consumer can reserve `(ConsumerScope, MessageId)` in the same transaction as its database effects. This prevents a repeated delivery from committing those effects twice while the inbox record is retained.
 
-This is not exactly-once publication. Fencing cannot undo an external publish already performed by an expired worker. External effects such as payments also need destination-supported idempotency. The library does not provide a broker, distributed transactions, automatic schema migration, or message ordering guarantees. `OrderingKey` and `OrderingSequence` are persisted metadata; they do not serialize publication.
+This is not exactly-once publication. Fencing cannot undo an external publish already performed by an expired or timed-out worker. A timeout does not establish whether the destination accepted a message. External effects such as payments also need destination-supported idempotency. The library does not provide a broker, distributed transactions, automatic schema migration, or message ordering guarantees. `OrderingKey` and `OrderingSequence` are persisted metadata; they do not serialize publication.
 
 ## Projects and installation
 
@@ -26,9 +28,9 @@ The repository contains four package projects:
 Target frameworks are .NET 8 and .NET 10. Install Core, one database provider, and Hosting when using the background services. The package IDs must be available from your configured NuGet feed:
 
 ```powershell
-dotnet add package TransactionalMessaging.Core
-dotnet add package TransactionalMessaging.PostgreSql # or TransactionalMessaging.SqlServer
-dotnet add package TransactionalMessaging.Hosting
+dotnet add package TransactionalMessaging.Core --version 1.0.0-rc.3
+dotnet add package TransactionalMessaging.PostgreSql --version 1.0.0-rc.3 # or TransactionalMessaging.SqlServer
+dotnet add package TransactionalMessaging.Hosting --version 1.0.0-rc.3
 ```
 
 When developing from this checkout instead, add project references to the corresponding projects under `src/`.
@@ -76,6 +78,7 @@ builder.Services
             options.BatchSize = 100;
             options.LeaseDuration = TimeSpan.FromMinutes(2);
             options.MaxConcurrency = 8;
+            options.PublishTimeout = TimeSpan.FromSeconds(30);
         })
     .UsePostgreSql(connectionString) // Or .UseSqlServer(connectionString)
     .AddDispatcher()
@@ -142,13 +145,13 @@ public async Task CreateOrderAsync(
 }
 ```
 
-`OutboxMessage.Payload` is a byte array. Core registers `IMessageSerializer` with a UTF-8 JSON implementation by default; applications can also serialize payloads themselves. `MessageValidator` is available for application-side checks. The store's `WriteAsync` method does not invoke it automatically.
+`OutboxMessage.Payload` is a byte array. Core registers `IMessageSerializer` with a UTF-8 JSON implementation by default; applications can also serialize payloads themselves. Provider `WriteAsync` methods validate messages before inserting them.
 
 ## Publisher contract and delivery lifecycle
 
 Implement `IMessagePublisher.PublishAsync` to map an `OutboxMessage` to your transport. Return `PublicationResult.Succeeded(message.MessageId)` after the transport acknowledges publication. For a known failure, return `PublicationResult.Failed(message.MessageId, errorCode, errorMessage, isRetryable)`. The dispatcher uses the retryable flag; unexpected exceptions are also treated as retryable.
 
-The dispatcher claims a bounded batch, publishes outside the database transaction, and completes each message using its claim token. On retryable failures it schedules a retry with exponential backoff and jitter; non-retryable failures or exhausted attempts are moved to `DeadLettered`. The default maximum is 20 attempts. Dead-lettered messages are retained for operator inspection.
+The dispatcher claims a bounded batch, keeps leases renewed for active work (including messages waiting for a concurrency slot), publishes outside the database transaction, and completes each message using its claim token. `PublishTimeout` bounds how long the dispatcher waits for one publish; the publisher must honor the cancellation token. On retryable failures it schedules a retry with exponential backoff and jitter; non-retryable failures or exhausted attempts are moved to `DeadLettered`. The default maximum is 20 attempts. Dead-lettered messages are retained for operator inspection.
 
 When a worker crashes before publishing, the row remains `Claimed`; it becomes eligible again when `ClaimedUntil` expires. A new claim gets a replacement token, fencing off the previous worker's later completion, retry, dead-letter, or lease-renewal operations. If the first worker published before crashing, redelivery is possible and expected under the at-least-once contract. The message's stored identity and payload remain unchanged.
 
@@ -220,11 +223,11 @@ Options are configured through `AddTransactionalMessaging` and hosting extension
 
 | Option group | Defaults |
 |---|---|
-| `DispatcherOptions` | Batch size 100; lease 2 minutes; polling 1 second; error backoff 10 seconds; concurrency up to 8; worker ID defaults to machine name plus process ID |
+| `DispatcherOptions` | Batch size 100; lease 2 minutes; publish timeout 30 seconds; polling 1 second; error backoff 10 seconds; concurrency up to 8; worker ID defaults to machine name plus process ID |
 | `RetryOptions` | 20 maximum attempts; 1-second initial delay; 5-minute maximum delay; multiplier 2; jitter enabled |
 | Outbox `CleanupOptions` | Enabled; retain Published rows 7 days; run hourly; batch size 1,000 |
 | `InboxCleanupOptions` | Enabled; retain Completed rows 30 days; run hourly; batch size 1,000 |
-| `MessageOptions` | Maximum payload 1 MiB; maximum headers 16 KiB; message ID length 128; message type length 256 |
+| `MessageOptions` | Default payload maximum 256 KiB (configurable up to the 1 MiB hard ceiling); serialized UTF-8 headers maximum 16 KiB; message ID length 128; message type length 256 |
 
 For example, configure cleanup retention with the hosting extensions:
 
@@ -247,9 +250,37 @@ Outbox cleanup deletes only old `Published` rows; it does not recover claims and
 
 ## Message validation and ordering metadata
 
-`MessageValidator.Validate` checks required message fields, configured payload/header limits, message ID/type lengths, and the consistency of `OrderingKey` and `OrderingSequence`. It is registered by Core but, like serialization, must be called by application code if desired; writing directly to an outbox store does not automatically invoke it.
+`MessageValidator.Validate` checks required message fields, configured payload/header limits, message ID/type lengths, and the consistency of `OrderingKey` and `OrderingSequence`. Both provider `WriteAsync` methods invoke it before issuing an insert. The default payload threshold is 256 KiB; applications may raise it up to, but not above, the 1 MiB hard ceiling. Header size is measured using the UTF-8 JSON representation stored by the providers. `configureMessage` controls the validator used by the registered stores.
 
 The library persists ordering metadata but the dispatcher does not enforce per-key ordering. Do not rely on `OrderingKey` or `OrderingSequence` alone to preserve event order; implement ordering at the application and transport layers as required.
+
+## Operations, metrics, and recovery
+
+The Hosting package emits these .NET `Meter` counters: `outbox_publish_success_total`, `outbox_publish_failure_total`, `outbox_retry_total`, and `outbox_deadletter_total`. Connect a `MeterListener` or OpenTelemetry metrics exporter to collect them. The dispatcher does not currently expose database backlog gauges; use the following provider-specific query to monitor pending count, oldest pending age, and dead-letter count.
+
+PostgreSQL:
+
+```sql
+SELECT
+    COUNT(*) FILTER (WHERE state = 0) AS pending_count,
+    COALESCE(EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - MIN(created_at) FILTER (WHERE state = 0))), 0)
+        AS oldest_pending_age_seconds,
+    COUNT(*) FILTER (WHERE state = 3) AS dead_letter_count
+FROM transactional_outbox;
+```
+
+SQL Server:
+
+```sql
+SELECT
+    COUNT_BIG(CASE WHEN [State] = 0 THEN 1 END) AS pending_count,
+    COALESCE(DATEDIFF_BIG(SECOND, MIN(CASE WHEN [State] = 0 THEN [CreatedAt] END), SYSUTCDATETIME()), 0)
+        AS oldest_pending_age_seconds,
+    COUNT_BIG(CASE WHEN [State] = 3 THEN 1 END) AS dead_letter_count
+FROM [dbo].[TransactionalOutbox];
+```
+
+For a dead-letter, inspect its message identity and last error, correct the publisher or destination issue, and establish whether the destination may already have accepted it. The library has no public dead-letter requeue API. Any manual redrive must be reviewed and performed by an authorized operator in a database transaction, targeting only the intended `DeadLettered` row and verifying exactly one row changed. Preserve the message ID, payload, headers, correlation ID, and causation ID; record existing diagnostics before clearing them, and reset attempts only if the previous attempt history has been retained. Do not redrive during an active claim. Because publication may have succeeded before a crash or timeout, retain consumer inbox records and use destination idempotency where available.
 
 ## Sample application
 
@@ -268,8 +299,8 @@ dotnet test .\TransactionalMessaging.sln --framework net8.0
 dotnet test .\TransactionalMessaging.sln --framework net10.0
 ```
 
-The PostgreSQL and SQL Server integration-test projects require dedicated disposable databases. Configure `POSTGRESQL_TEST_CONNECTION` and `SQLSERVER_TEST_CONNECTION` respectively. The integration tests drop/recreate their outbox or inbox tables; SQL Server test cleanup can drop the configured test database. **Never point these tests at production or any database containing data you need.** If the connection variable is unset, the corresponding integration tests are skipped.
+The PostgreSQL and SQL Server integration-test projects require dedicated disposable databases. Configure `POSTGRESQL_TEST_CONNECTION` and `SQLSERVER_TEST_CONNECTION` respectively. The integration tests drop/recreate their outbox or inbox tables; SQL Server test cleanup can drop the configured test database. **Never point these tests at production or any database containing data you need.** If a connection variable is unset, that provider's integration tests are skipped. The GitHub Actions workflow starts disposable instances of both databases and runs the suites for both target frameworks.
 
 ## Project status and license
 
-The API is under active development and may change before a stable 1.0 release. No license is specified in this repository; contact the repository owner for licensing terms.
+This project is released as `1.0.0-rc.3` and remains prerelease software; public APIs may change before a stable 1.0 release. The repository is licensed under the MIT License; see [LICENSE](./LICENSE).

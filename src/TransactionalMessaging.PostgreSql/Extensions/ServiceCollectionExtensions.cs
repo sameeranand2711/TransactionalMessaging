@@ -1,5 +1,7 @@
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using TransactionalMessaging.Core.Abstractions;
+using TransactionalMessaging.Core.Options;
+using TransactionalMessaging.Core.Validation;
 using TransactionalMessaging.PostgreSql.Inbox;
 using TransactionalMessaging.PostgreSql.Outbox;
 
@@ -20,7 +22,10 @@ public static class PostgreSqlTransactionalMessagingExtensions
         ArgumentNullException.ThrowIfNull(services);
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
 
-        services.TryAddSingleton<IOutboxStore>(sp => new PostgreSqlOutboxStore(connectionString));
+        services.TryAddSingleton<IOutboxStore>(sp =>
+            new PostgreSqlOutboxStore(
+                connectionString,
+                sp.GetService<MessageValidator>() ?? new MessageValidator(new MessageOptions())));
         services.TryAddSingleton<IInboxStore>(sp => new PostgreSqlInboxStore(connectionString));
 
         return services;
