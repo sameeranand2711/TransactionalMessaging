@@ -89,13 +89,15 @@ await builder.Build().RunAsync();
 
 Keep connection strings and credentials in environment-specific configuration or a secret store, not source control. The provider registers `IOutboxStore` and `IInboxStore`; your application supplies `IMessagePublisher`.
 
+The code examples below use PostgreSQL. Keep the provider registration and database connection type consistent: PostgreSQL stores require an `NpgsqlTransaction`; SQL Server stores require a `SqlTransaction`. To use SQL Server instead, register `.UseSqlServer(connectionString)` and use `Microsoft.Data.SqlClient.SqlConnection` for the producer and consumer transactions. A store rejects transactions from the other provider.
+
 ## Write an outbox message
 
 Pass the same open database transaction used for business changes to `IOutboxStore.WriteAsync`. Commit only after both the business changes and outbox write succeed.
 
 ```csharp
 using System.Text.Json;
-using Microsoft.Data.SqlClient;
+using Npgsql;
 using TransactionalMessaging.Core.Abstractions;
 using TransactionalMessaging.Core.Models;
 
@@ -105,7 +107,7 @@ public async Task CreateOrderAsync(
     Order order,
     CancellationToken cancellationToken)
 {
-    await using var connection = new SqlConnection(connectionString);
+    await using var connection = new NpgsqlConnection(connectionString);
     await connection.OpenAsync(cancellationToken);
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
 
@@ -158,7 +160,7 @@ Use the producer's message ID and a stable consumer scope. Reserve the inbox key
 
 ```csharp
 using System.Security.Cryptography;
-using Microsoft.Data.SqlClient;
+using Npgsql;
 using TransactionalMessaging.Core.Abstractions;
 using TransactionalMessaging.Core.Models;
 
@@ -171,7 +173,7 @@ public async Task HandleAsync(
 {
     const string consumerScope = "orders-projection";
 
-    await using var connection = new SqlConnection(connectionString);
+    await using var connection = new NpgsqlConnection(connectionString);
     await connection.OpenAsync(cancellationToken);
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
 
