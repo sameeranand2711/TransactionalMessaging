@@ -11,7 +11,7 @@ This sample demonstrates the complete TransactionalMessaging pattern with SQL Se
 
 ## Prerequisites
 
-- .NET 8.0 SDK
+- .NET 10.0 SDK
 - SQL Server LocalDB (installed with Visual Studio)
 - Database schema applied (run scripts from `src/TransactionalMessaging.SqlServer/Schema/`)
 

@@ -26,7 +26,7 @@ The repository contains five package projects:
 | `TransactionalMessaging.PostgreSql` | PostgreSQL outbox and inbox stores |
 | `TransactionalMessaging.Hosting` | Background dispatcher and outbox/inbox cleanup services |
 
-Target frameworks are .NET 8 and .NET 10. Install Core, one database provider, and Hosting when using the background services. The package IDs must be available from your configured NuGet feed:
+The target framework is .NET 10. Install Core, one database provider, and Hosting when using the background services. The package IDs must be available from your configured NuGet feed:
 
 ```powershell
 dotnet add package TransactionalMessaging.Core --version 1.0.0-rc.4
@@ -294,7 +294,7 @@ For a dead-letter, inspect its message identity and last error, correct the publ
 
 ## Sample application
 
-`samples/TransactionalMessaging.Sample` is a .NET 8 console-host sample with an in-memory publisher. It demonstrates an outbox write, hosted dispatch, and inbox duplicate detection; the publisher is for demonstration and does not provide durable broker delivery.
+`samples/TransactionalMessaging.Sample` is a .NET 10 console-host sample with an in-memory publisher. It demonstrates an outbox write, hosted dispatch, and inbox duplicate detection; the publisher is for demonstration and does not provide durable broker delivery.
 
 The sample reads `DatabaseProvider` (`SqlServer` by default) and the matching `ConnectionStrings:SqlServer` or `ConnectionStrings:PostgreSql` setting from configuration. Apply the matching outbox and inbox schemas before running it. Supply database credentials through user secrets or environment-specific configuration, not committed settings.
 
@@ -305,11 +305,10 @@ dotnet run --project .\samples\TransactionalMessaging.Sample
 ## Build and tests
 
 ```powershell
-dotnet test .\TransactionalMessaging.sln --framework net8.0
 dotnet test .\TransactionalMessaging.sln --framework net10.0
 ```
 
-The PostgreSQL and SQL Server integration-test projects require dedicated disposable databases. Configure `POSTGRESQL_TEST_CONNECTION` and `SQLSERVER_TEST_CONNECTION` respectively. The integration tests drop/recreate their outbox or inbox tables; SQL Server test cleanup can drop the configured test database. **Never point these tests at production or any database containing data you need.** If a connection variable is unset, that provider's integration tests are skipped. The GitHub Actions workflow starts disposable instances of both databases and runs the suites for both target frameworks.
+The PostgreSQL and SQL Server integration-test projects require dedicated disposable databases. Configure `POSTGRESQL_TEST_CONNECTION` and `SQLSERVER_TEST_CONNECTION` respectively. The integration tests drop/recreate their outbox or inbox tables; SQL Server test cleanup can drop the configured test database. **Never point these tests at production or any database containing data you need.** If a connection variable is unset, that provider's integration tests are skipped. The GitHub Actions workflow starts disposable instances of both databases and runs the suites for .NET 10.
 
 ## Project status and license
 
