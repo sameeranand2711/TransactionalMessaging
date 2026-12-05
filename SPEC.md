@@ -320,6 +320,8 @@ MoveToDeadLetter(claimToken, ...)
 RenewLease(claimToken, ...)
 ```
 
+Claim a message when it is either Pending and due or Claimed with an expired lease. Selection and claim-token replacement must happen atomically under provider-specific row locking. Reclaiming preserves the message identity and content; delivery remains at-least-once because a process can crash after broker acknowledgement and before marking Published.
+
 ### Why provider-specific implementations are required
 
 Database queue semantics differ.
