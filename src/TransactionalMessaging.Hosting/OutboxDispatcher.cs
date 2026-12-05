@@ -130,7 +130,7 @@ public sealed class OutboxDispatcher : BackgroundService
         using var publishSemaphore = new SemaphoreSlim(_dispatcherOptions.MaxConcurrency);
         using var renewalSemaphore = new SemaphoreSlim(_dispatcherOptions.MaxConcurrency);
         var workItems = claimResult.Messages
-            .Select(message => new ClaimWork(message, cancellationToken))
+            .Select(message => new ClaimWork(message, claimResult.ClaimExpiresAt, cancellationToken))
             .ToArray();
         using var renewalCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var renewalTask = RenewClaimsAsync(
@@ -146,6 +146,14 @@ public sealed class OutboxDispatcher : BackgroundService
             {
                 await publishSemaphore.WaitAsync(work.CancellationToken);
                 acquired = true;
+                // Confirm ownership after leaving the queue, serialized with background renewal.
+                await RenewClaimAsync(work, claimResult.ClaimToken, renewalSemaphore, work.CancellationToken);
+                work.CancellationToken.ThrowIfCancellationRequested();
+                if (work.ConfirmedExpiresAt <= DateTime.UtcNow)
+                {
+                    work.Stop();
+                    return;
+                }
                 await PublishMessageAsync(
                     work.Message,
                     claimResult.ClaimToken,
@@ -211,23 +219,35 @@ public sealed class OutboxDispatcher : BackgroundService
         SemaphoreSlim renewalSemaphore,
         CancellationToken cancellationToken)
     {
-        await renewalSemaphore.WaitAsync(cancellationToken);
+        await work.RenewalLock.WaitAsync(cancellationToken);
         try
         {
-            if (!work.IsActive)
-                return;
-
-            var renewed = await _store.RenewLeaseAsync(
-                work.Message.MessageId,
-                claimToken,
-                DateTime.UtcNow.Add(_dispatcherOptions.LeaseDuration),
-                cancellationToken);
-
-            if (!renewed && work.Stop())
+            await renewalSemaphore.WaitAsync(cancellationToken);
+            try
             {
-                _logger.LogWarning(
-                    "Failed to renew lease for message {MessageId}; claim is no longer owned",
-                    work.Message.MessageId);
+                if (!work.IsActive)
+                    return;
+
+                var newExpiresAt = DateTime.UtcNow.Add(_dispatcherOptions.LeaseDuration);
+                var renewed = await _store.RenewLeaseAsync(
+                    work.Message.MessageId,
+                    claimToken,
+                    newExpiresAt,
+                    cancellationToken);
+
+                if (renewed)
+                    work.ConfirmExpiry(newExpiresAt);
+
+                if ((!renewed || newExpiresAt <= DateTime.UtcNow) && work.Stop())
+                {
+                    _logger.LogWarning(
+                        "Failed to renew lease for message {MessageId}; claim is no longer owned",
+                        work.Message.MessageId);
+                }
+            }
+            finally
+            {
+                renewalSemaphore.Release();
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -246,7 +266,7 @@ public sealed class OutboxDispatcher : BackgroundService
         }
         finally
         {
-            renewalSemaphore.Release();
+            work.RenewalLock.Release();
         }
     }
 
@@ -468,17 +488,23 @@ public sealed class OutboxDispatcher : BackgroundService
     private sealed class ClaimWork : IDisposable
     {
         private int _active = 1;
+        private long _confirmedExpiresAtTicks;
         private readonly CancellationTokenSource _cancellation;
 
         public OutboxMessage Message { get; }
+        public SemaphoreSlim RenewalLock { get; } = new(1, 1);
+        public DateTime ConfirmedExpiresAt => new(Interlocked.Read(ref _confirmedExpiresAtTicks), DateTimeKind.Utc);
         public CancellationToken CancellationToken => _cancellation.Token;
         public bool IsActive => Volatile.Read(ref _active) == 1;
 
-        public ClaimWork(OutboxMessage message, CancellationToken stoppingToken)
+        public ClaimWork(OutboxMessage message, DateTime expiresAt, CancellationToken stoppingToken)
         {
             Message = message;
+            _confirmedExpiresAtTicks = expiresAt.Ticks;
             _cancellation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
         }
+
+        public void ConfirmExpiry(DateTime expiresAt) => Interlocked.Exchange(ref _confirmedExpiresAtTicks, expiresAt.Ticks);
 
         public bool Stop()
         {
@@ -491,6 +517,10 @@ public sealed class OutboxDispatcher : BackgroundService
 
         public void Complete() => Interlocked.Exchange(ref _active, 0);
 
-        public void Dispose() => _cancellation.Dispose();
+        public void Dispose()
+        {
+            RenewalLock.Dispose();
+            _cancellation.Dispose();
+        }
     }
 }

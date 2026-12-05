@@ -245,6 +245,117 @@ public class DependencyInjectionTests
     }
 
     [Fact]
+    public async Task DispatcherDoesNotPublishQueuedMessageAfterLosingClaimDuringRenewal()
+    {
+        var messages = new[] { CreateMessage(), CreateMessage() };
+        var renewalStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRenewal = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var store = new TestOutboxStore(messages)
+        {
+            Renew = async (messageId, _, cancellationToken) =>
+            {
+                if (messageId != messages[1].MessageId)
+                    return true;
+                renewalStarted.TrySetResult();
+                return await releaseRenewal.Task.WaitAsync(cancellationToken);
+            }
+        };
+        var publisher = new BlockingPublisher();
+        using var dispatcher = CreateLeaseTestDispatcher(store, publisher);
+        try
+        {
+            await dispatcher.StartAsync(CancellationToken.None);
+            await publisher.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await renewalStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            publisher.Release();
+            releaseRenewal.TrySetResult(false);
+            await store.BatchDrained.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.Equal(1, publisher.CallCount);
+        }
+        finally
+        {
+            releaseRenewal.TrySetResult(false);
+            publisher.Release();
+            await dispatcher.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DispatcherConfirmsExpiredClaimBeforePublishing(bool stillOwned)
+    {
+        var store = new TestOutboxStore([CreateMessage()])
+        {
+            InitialExpiry = DateTime.UtcNow.AddSeconds(-1),
+            Renew = (_, _, _) => Task.FromResult(stillOwned)
+        };
+        var calls = 0;
+        using var dispatcher = CreateLeaseTestDispatcher(store, new TestPublisher((message, _) =>
+        {
+            Assert.NotEmpty(store.RenewedMessageIds);
+            Interlocked.Increment(ref calls);
+            return Task.FromResult(PublicationResult.Succeeded(message.MessageId));
+        }));
+        try
+        {
+            await dispatcher.StartAsync(CancellationToken.None);
+            await store.BatchDrained.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(stillOwned ? 1 : 0, calls);
+        }
+        finally
+        {
+            await dispatcher.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task DispatcherRejectsRenewalThatHasExpiredBeforeItReturns()
+    {
+        var store = new TestOutboxStore([CreateMessage()])
+        {
+            Renew = async (_, expiresAt, cancellationToken) =>
+            {
+                var delay = expiresAt - DateTime.UtcNow + TimeSpan.FromMilliseconds(50);
+                if (delay > TimeSpan.Zero)
+                    await Task.Delay(delay, cancellationToken);
+                return true;
+            }
+        };
+        var calls = 0;
+        using var dispatcher = CreateLeaseTestDispatcher(store, new TestPublisher((message, _) =>
+        {
+            Interlocked.Increment(ref calls);
+            return Task.FromResult(PublicationResult.Succeeded(message.MessageId));
+        }));
+        try
+        {
+            await dispatcher.StartAsync(CancellationToken.None);
+            await store.BatchDrained.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(0, calls);
+        }
+        finally
+        {
+            await dispatcher.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private static OutboxDispatcher CreateLeaseTestDispatcher(IOutboxStore store, IMessagePublisher publisher) => new(
+        store,
+        publisher,
+        Options.Create(new DispatcherOptions
+        {
+            BatchSize = 2,
+            LeaseDuration = TimeSpan.FromMilliseconds(300),
+            PublishTimeout = TimeSpan.FromSeconds(5),
+            MaxConcurrency = 1,
+            PollingInterval = TimeSpan.FromHours(1)
+        }),
+        Options.Create(new RetryOptions()),
+        NullLogger<OutboxDispatcher>.Instance);
+
+    [Fact]
     public async Task DispatcherTimesOutSlowPublisherAndPersistsBoundedFailure()
     {
         var store = new TestOutboxStore([CreateMessage()]);
@@ -319,6 +430,8 @@ public class DependencyInjectionTests
 
     private sealed class BlockingPublisher : IMessagePublisher
     {
+        private int _callCount;
+        public int CallCount => Volatile.Read(ref _callCount);
         private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -329,6 +442,7 @@ public class DependencyInjectionTests
             OutboxMessage message,
             CancellationToken cancellationToken = default)
         {
+            Interlocked.Increment(ref _callCount);
             Started.TrySetResult();
             await _release.Task.WaitAsync(cancellationToken);
             return PublicationResult.Succeeded(message.MessageId);
@@ -340,6 +454,9 @@ public class DependencyInjectionTests
         private int _claimCount;
         private int _publishedCount;
 
+        public DateTime? InitialExpiry { get; init; }
+        public Func<string, DateTime, CancellationToken, Task<bool>>? Renew { get; init; }
+        public TaskCompletionSource BatchDrained { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource DeadLettered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource AllMessagesRenewed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource AllMessagesPublished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -366,12 +483,14 @@ public class DependencyInjectionTests
             var claimedMessages = Interlocked.Increment(ref _claimCount) == 1
                 ? messages
                 : Array.Empty<OutboxMessage>();
+            if (claimedMessages.Count == 0)
+                BatchDrained.TrySetResult();
 
             return Task.FromResult(new ClaimResult
             {
                 Messages = claimedMessages,
                 ClaimToken = "test-claim-token",
-                ClaimExpiresAt = now.Add(leaseDuration),
+                ClaimExpiresAt = InitialExpiry ?? now.Add(leaseDuration),
                 WorkerId = workerId
             });
         }
@@ -409,7 +528,7 @@ public class DependencyInjectionTests
             return Task.FromResult(true);
         }
 
-        public Task<bool> RenewLeaseAsync(
+        public async Task<bool> RenewLeaseAsync(
             string messageId,
             string claimToken,
             DateTime newExpiresAt,
@@ -418,7 +537,7 @@ public class DependencyInjectionTests
             RenewedMessageIds.TryAdd(messageId, 0);
             if (RenewedMessageIds.Count == messages.Count)
                 AllMessagesRenewed.TrySetResult();
-            return Task.FromResult(true);
+            return Renew == null || await Renew(messageId, newExpiresAt, cancellationToken);
         }
 
         public Task<int> CleanupPublishedAsync(
