@@ -1,4 +1,5 @@
 using Npgsql;
+using TransactionalMessaging.Core.Exceptions;
 using TransactionalMessaging.Core.Models;
 using TransactionalMessaging.PostgreSql.Outbox;
 using Xunit;
@@ -62,6 +63,20 @@ public class PostgreSqlOutboxStoreTests : IDisposable
         // Verify message was NOT persisted - CRITICAL invariant
         var exists = await MessageExistsAsync(message.MessageId);
         Assert.False(exists, "Message should NOT exist after rolled-back transaction");
+    }
+
+    [RequiresPostgreSql]
+    public async Task WriteAsync_InvalidMessage_IsRejectedBeforeInsert()
+    {
+        await EnsureSchemaAsync();
+
+        var message = CreateTestMessage(messageId: "");
+        using var connection = new NpgsqlConnection(_connectionString);
+        await connection.OpenAsync();
+        using var transaction = connection.BeginTransaction();
+
+        await Assert.ThrowsAsync<MessageValidationException>(
+            () => _store.WriteAsync(message, transaction));
     }
 
     [RequiresPostgreSql]
@@ -276,9 +291,25 @@ public class PostgreSqlOutboxStoreTests : IDisposable
         Assert.Empty(result.Messages);
     }
 
-    private static OutboxMessage CreateTestMessage(DateTime? nextAttemptAt = null) => new()
+    [RequiresPostgreSql]
+    public async Task MoveToDeadLetterAsync_IncrementsFinalAttemptCount()
     {
-        MessageId = Guid.NewGuid().ToString("N"),
+        await EnsureSchemaAsync();
+
+        var message = CreateTestMessage();
+        await InsertMessageAsync(message);
+        var claim = await _store.ClaimBatchAsync(
+            DateTime.UtcNow, "test-worker", 1, TimeSpan.FromMinutes(2));
+        var claimed = Assert.Single(claim.Messages);
+
+        Assert.True(await _store.MoveToDeadLetterAsync(
+            message.MessageId, claim.ClaimToken, "PERMANENT", "terminal failure"));
+        Assert.Equal(1, await GetAttemptCountAsync(message.MessageId));
+    }
+
+    private static OutboxMessage CreateTestMessage(DateTime? nextAttemptAt = null, string? messageId = null) => new()
+    {
+        MessageId = messageId ?? Guid.NewGuid().ToString("N"),
         MessageType = "test.event",
         MessageVersion = "1",
         Payload = System.Text.Encoding.UTF8.GetBytes("{}"),
@@ -323,6 +354,17 @@ public class PostgreSqlOutboxStoreTests : IDisposable
         command.Parameters.AddWithValue("MessageId", messageId);
         var count = (long)(await command.ExecuteScalarAsync() ?? 0L);
         return count > 0;
+    }
+
+    private async Task<int> GetAttemptCountAsync(string messageId)
+    {
+        using var connection = new NpgsqlConnection(_connectionString);
+        await connection.OpenAsync();
+        using var command = new NpgsqlCommand(
+            "SELECT attempt_count FROM transactional_outbox WHERE message_id = @message_id",
+            connection);
+        command.Parameters.AddWithValue("message_id", messageId);
+        return (int)(await command.ExecuteScalarAsync() ?? -1);
     }
 
     private async Task EnsureSchemaAsync()

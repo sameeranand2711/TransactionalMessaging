@@ -224,19 +224,25 @@ public class SqlServerInboxStoreTests : IDisposable
     {
         if (_schemaCreated) return;
 
-        using var connection = new SqlConnection(_connectionString);
-        await connection.OpenAsync();
-
-        // Create database if it doesn't exist
-        var dbName = connection.Database;
-        using (var masterConnection = new SqlConnection(_connectionString.Replace(dbName, "master")))
+        var connectionStringBuilder = new SqlConnectionStringBuilder(_connectionString);
+        var databaseName = connectionStringBuilder.InitialCatalog;
+        connectionStringBuilder.InitialCatalog = "master";
+        using (var masterConnection = new SqlConnection(connectionStringBuilder.ConnectionString))
         {
             await masterConnection.OpenAsync();
             using var checkCmd = new SqlCommand(
-                $"IF NOT EXISTS(SELECT * FROM sys.databases WHERE name = '{dbName}') CREATE DATABASE [{dbName}]",
+                @"IF DB_ID(@DatabaseName) IS NULL
+                  BEGIN
+                      DECLARE @CreateDatabase nvarchar(max) = N'CREATE DATABASE ' + QUOTENAME(@DatabaseName);
+                      EXEC sp_executesql @CreateDatabase;
+                  END",
                 masterConnection);
+            checkCmd.Parameters.AddWithValue("@DatabaseName", databaseName);
             await checkCmd.ExecuteNonQueryAsync();
         }
+
+        using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync();
 
         // Drop and recreate tables for clean test state
         using (var dropCmd = new SqlCommand(

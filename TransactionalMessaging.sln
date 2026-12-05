@@ -17,6 +17,8 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{0AB3BF05
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TransactionalMessaging.Core.Tests", "tests\TransactionalMessaging.Core.Tests\TransactionalMessaging.Core.Tests.csproj", "{8C6BE707-ED1D-4009-B059-AA4A0D1D1EA8}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TransactionalMessaging.Tests", "tests\TransactionalMessaging.Tests\TransactionalMessaging.Tests.csproj", "{4C45EF47-B326-4A66-918E-39351AF5C4E1}"
+EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TransactionalMessaging.SqlServer.IntegrationTests", "tests\TransactionalMessaging.SqlServer.IntegrationTests\TransactionalMessaging.SqlServer.IntegrationTests.csproj", "{D184D0B6-60CF-480B-B91A-2B858967414B}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TransactionalMessaging.PostgreSql.IntegrationTests", "tests\TransactionalMessaging.PostgreSql.IntegrationTests\TransactionalMessaging.PostgreSql.IntegrationTests.csproj", "{90793739-68F5-4C8B-B963-8AA723C6B245}"
@@ -91,6 +93,18 @@ Global
 		{8C6BE707-ED1D-4009-B059-AA4A0D1D1EA8}.Release|x64.Build.0 = Release|Any CPU
 		{8C6BE707-ED1D-4009-B059-AA4A0D1D1EA8}.Release|x86.ActiveCfg = Release|Any CPU
 		{8C6BE707-ED1D-4009-B059-AA4A0D1D1EA8}.Release|x86.Build.0 = Release|Any CPU
+		{4C45EF47-B326-4A66-918E-39351AF5C4E1}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{4C45EF47-B326-4A66-918E-39351AF5C4E1}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{4C45EF47-B326-4A66-918E-39351AF5C4E1}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{4C45EF47-B326-4A66-918E-39351AF5C4E1}.Debug|x64.Build.0 = Debug|Any CPU
+		{4C45EF47-B326-4A66-918E-39351AF5C4E1}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{4C45EF47-B326-4A66-918E-39351AF5C4E1}.Debug|x86.Build.0 = Debug|Any CPU
+		{4C45EF47-B326-4A66-918E-39351AF5C4E1}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{4C45EF47-B326-4A66-918E-39351AF5C4E1}.Release|Any CPU.Build.0 = Release|Any CPU
+		{4C45EF47-B326-4A66-918E-39351AF5C4E1}.Release|x64.ActiveCfg = Release|Any CPU
+		{4C45EF47-B326-4A66-918E-39351AF5C4E1}.Release|x64.Build.0 = Release|Any CPU
+		{4C45EF47-B326-4A66-918E-39351AF5C4E1}.Release|x86.ActiveCfg = Release|Any CPU
+		{4C45EF47-B326-4A66-918E-39351AF5C4E1}.Release|x86.Build.0 = Release|Any CPU
 		{D184D0B6-60CF-480B-B91A-2B858967414B}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{D184D0B6-60CF-480B-B91A-2B858967414B}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{D184D0B6-60CF-480B-B91A-2B858967414B}.Debug|x64.ActiveCfg = Debug|Any CPU
@@ -125,6 +139,7 @@ Global
 		{42CC367E-3650-47AC-9F2E-E9719B11651D} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{7E8043DC-105F-4BBF-9431-C0062370E8D4} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{8C6BE707-ED1D-4009-B059-AA4A0D1D1EA8} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
+		{4C45EF47-B326-4A66-918E-39351AF5C4E1} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{D184D0B6-60CF-480B-B91A-2B858967414B} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{90793739-68F5-4C8B-B963-8AA723C6B245} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 	EndGlobalSection

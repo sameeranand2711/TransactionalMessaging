@@ -49,13 +49,13 @@ public sealed class OutboxMessage
     public string? CausationId { get; init; }
 
     /// <summary>
-    /// Optional ordering key for strict per-key ordering mode.
+    /// Optional ordering metadata. The dispatcher does not enforce per-key ordering.
     /// Example: "wallet:12345"
     /// </summary>
     public string? OrderingKey { get; init; }
 
     /// <summary>
-    /// Optional sequence number for strict per-key ordering.
+    /// Optional sequence number supplied by the application.
     /// Application/domain owns sequence generation.
     /// </summary>
     public long? OrderingSequence { get; init; }

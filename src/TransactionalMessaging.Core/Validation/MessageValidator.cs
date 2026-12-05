@@ -1,3 +1,4 @@
+using System.Text.Json;
 using TransactionalMessaging.Core.Exceptions;
 using TransactionalMessaging.Core.Models;
 using TransactionalMessaging.Core.Options;
@@ -14,6 +15,17 @@ public sealed class MessageValidator
     public MessageValidator(MessageOptions options)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
+
+        if (_options.DefaultMaxPayloadSize <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), "DefaultMaxPayloadSize must be positive.");
+
+        if (_options.MaxPayloadSize < _options.DefaultMaxPayloadSize || _options.MaxPayloadSize > 1024 * 1024)
+            throw new ArgumentOutOfRangeException(
+                nameof(options),
+                "MaxPayloadSize must be at least DefaultMaxPayloadSize and no greater than 1 MiB.");
+
+        if (_options.MaxHeadersSize <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), "MaxHeadersSize must be positive.");
     }
 
     public void Validate(OutboxMessage message)
@@ -42,9 +54,14 @@ public sealed class MessageValidator
         if (message.Payload == null || message.Payload.Length == 0)
             throw new MessageValidationException("Payload cannot be null or empty.", nameof(message.Payload));
 
+        if (message.Payload.Length > _options.DefaultMaxPayloadSize)
+            throw new MessageValidationException(
+                $"Payload size {message.Payload.Length} bytes exceeds configured default maximum of {_options.DefaultMaxPayloadSize} bytes.",
+                nameof(message.Payload));
+
         if (message.Payload.Length > _options.MaxPayloadSize)
             throw new MessageValidationException(
-                $"Payload size {message.Payload.Length} bytes exceeds maximum of {_options.MaxPayloadSize} bytes.",
+                $"Payload size {message.Payload.Length} bytes exceeds hard maximum of {_options.MaxPayloadSize} bytes.",
                 nameof(message.Payload));
 
         if (string.IsNullOrWhiteSpace(message.ContentType))
@@ -53,8 +70,7 @@ public sealed class MessageValidator
         // Validate headers size if present
         if (message.Headers != null)
         {
-            var headersSize = message.Headers.Sum(h =>
-                (h.Key?.Length ?? 0) + (h.Value?.Length ?? 0));
+            var headersSize = JsonSerializer.SerializeToUtf8Bytes(message.Headers).Length;
 
             if (headersSize > _options.MaxHeadersSize)
                 throw new MessageValidationException(

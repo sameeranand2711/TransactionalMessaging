@@ -19,6 +19,12 @@ public sealed class DispatcherOptions
     public TimeSpan LeaseDuration { get; set; } = TimeSpan.FromMinutes(2);
 
     /// <summary>
+    /// Maximum time allowed for one publisher call. The publisher must honor its cancellation token.
+    /// Default: 30 seconds.
+    /// </summary>
+    public TimeSpan PublishTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
     /// Maximum number of concurrent publication operations.
     /// Default: min(ProcessorCount, 8)
     /// </summary>

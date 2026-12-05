@@ -3,6 +3,8 @@ using System.Text.Json;
 using Npgsql;
 using TransactionalMessaging.Core.Abstractions;
 using TransactionalMessaging.Core.Models;
+using TransactionalMessaging.Core.Options;
+using TransactionalMessaging.Core.Validation;
 
 namespace TransactionalMessaging.PostgreSql.Outbox;
 
@@ -13,10 +15,17 @@ namespace TransactionalMessaging.PostgreSql.Outbox;
 public sealed class PostgreSqlOutboxStore : IOutboxStore
 {
     private readonly string _connectionString;
+    private readonly MessageValidator _messageValidator;
 
     public PostgreSqlOutboxStore(string connectionString)
+        : this(connectionString, new MessageValidator(new MessageOptions()))
+    {
+    }
+
+    public PostgreSqlOutboxStore(string connectionString, MessageValidator messageValidator)
     {
         _connectionString = connectionString ?? throw new ArgumentNullException(nameof(connectionString));
+        _messageValidator = messageValidator ?? throw new ArgumentNullException(nameof(messageValidator));
     }
 
     public async Task WriteAsync(
@@ -26,6 +35,7 @@ public sealed class PostgreSqlOutboxStore : IOutboxStore
     {
         ArgumentNullException.ThrowIfNull(message);
         ArgumentNullException.ThrowIfNull(transaction);
+        _messageValidator.Validate(message);
 
         var npgsqlTransaction = transaction as NpgsqlTransaction
             ?? throw new ArgumentException("Transaction must be a NpgsqlTransaction.", nameof(transaction));
@@ -223,6 +233,7 @@ public sealed class PostgreSqlOutboxStore : IOutboxStore
             UPDATE transactional_outbox
             SET
                 state = 3, -- DeadLettered
+                attempt_count = attempt_count + 1,
                 last_error_code = @error_code,
                 last_error_summary = @error_summary,
                 claim_token = NULL,

@@ -94,7 +94,7 @@ public class MessageValidatorTests
     [Fact]
     public void Validate_PayloadExceedsMaxSize_ThrowsValidationException()
     {
-        var largePayload = new byte[_options.MaxPayloadSize + 1];
+        var largePayload = new byte[_options.DefaultMaxPayloadSize + 1];
         var message = new OutboxMessage
         {
             MessageId = Guid.NewGuid().ToString("N"),
@@ -111,7 +111,29 @@ public class MessageValidatorTests
         var exception = Assert.Throws<MessageValidationException>(() => _validator.Validate(message));
 
         Assert.Contains("Payload", exception.Message);
-        Assert.Contains("exceeds maximum", exception.Message);
+        Assert.Contains("configured default maximum", exception.Message);
+    }
+
+    [Fact]
+    public void Validate_HeadersExceedSerializedUtf8ByteLimit_ThrowsValidationException()
+    {
+        var headers = new Dictionary<string, string> { ["key"] = "é" };
+        var serializedSize = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(headers).Length;
+        var options = new MessageOptions { MaxHeadersSize = serializedSize - 1 };
+        var validator = new MessageValidator(options);
+        var message = CreateValidMessage(headers);
+
+        var exception = Assert.Throws<MessageValidationException>(() => validator.Validate(message));
+
+        Assert.Equal(nameof(message.Headers), exception.FieldName);
+    }
+
+    [Fact]
+    public void Constructor_MaxPayloadSizeAboveHardLimit_Throws()
+    {
+        var options = new MessageOptions { MaxPayloadSize = 1024 * 1024 + 1 };
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MessageValidator(options));
     }
 
     [Fact]
@@ -183,13 +205,15 @@ public class MessageValidatorTests
         Assert.Null(exception);
     }
 
-    private static OutboxMessage CreateValidMessage() => new()
+    private static OutboxMessage CreateValidMessage(
+        IReadOnlyDictionary<string, string>? headers = null) => new()
     {
         MessageId = Guid.NewGuid().ToString("N"),
         MessageType = "test.event",
         MessageVersion = "1",
         Payload = System.Text.Encoding.UTF8.GetBytes("{}"),
         ContentType = "application/json",
+        Headers = headers,
         State = OutboxState.Pending,
         AttemptCount = 0,
         OccurredAt = DateTime.UtcNow,

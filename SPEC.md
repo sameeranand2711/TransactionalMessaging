@@ -103,7 +103,7 @@ See `05-Research-Sources.md`.
 - cleanup;
 - message headers/metadata;
 - inbox/deduplication;
-- optional per-key ordered mode;
+- persisted ordering metadata (without a dispatcher ordering guarantee);
 - hosting integration;
 - observability;
 - KafkaHighThroughput sample integration.
@@ -468,9 +468,9 @@ V1 does not promise total global ordering.
 
 That would conflict with horizontal dispatch and throughput.
 
-### 17.2 Optional strict per-key mode
+### 17.2 Persisted ordering metadata only
 
-V1 supports an explicit ordered contract when both are supplied:
+V1 persists optional `OrderingKey` and `OrderingSequence` metadata when both are supplied:
 
 ```text
 OrderingKey
@@ -484,27 +484,7 @@ OrderingKey = wallet:12345
 OrderingSequence = 104
 ```
 
-The application/domain owns the sequence because aggregate/domain version is more meaningful than database insertion time.
-
-Provider behavior in ordered mode:
-
-- do not publish sequence `N+1` while a lower sequence for the same key remains uncompleted;
-- do not allow multiple dispatchers to publish the same key concurrently;
-- preserve broker partition/routing key where the transport supports it.
-
-### 17.3 Poison message in an ordered stream
-
-Safe default:
-
-```text
-dead-lettered head blocks later messages for the same OrderingKey
-```
-
-Operators/application reconciliation must explicitly skip/resolve it.
-
-Continuing automatically could corrupt domain order.
-
-This strict mode will cost throughput; applications should enable it only where the domain requires ordering.
+The application/domain owns the sequence because aggregate/domain version is more meaningful than database insertion time. The dispatcher and database claim queries do not enforce per-key ordering, and a dead-lettered message does not block later messages with the same key. Applications requiring ordering must enforce it in their own dispatcher and transport integration. Per-key ordered dispatch is future work, not a V1 guarantee.
 
 ---
 
@@ -603,7 +583,7 @@ Safety rules:
 - bounded channel/queue if an internal queue is used;
 - no unbounded accumulation of payload objects in memory;
 - pause/reduce claims when broker publication falls behind;
-- expose backlog age and count metrics.
+- provide an operational query or metrics integration for backlog age and count.
 
 ---
 
@@ -625,7 +605,7 @@ Cleanup:
 - never touches Pending/Claimed;
 - never deletes DeadLettered by default;
 - respects database load;
-- has metrics for duration and deleted rows.
+- emits structured logs for cleanup duration and deleted rows.
 
 Inbox retention must be **at least as long as the maximum plausible redelivery/replay window** of the transport/business workflow.
 
@@ -635,21 +615,16 @@ Deleting inbox records too early re-enables duplicate business execution.
 
 ## 23. Observability
 
-Minimum metrics:
+V1 exposes these built-in .NET `Meter` counters:
 
 ```text
-outbox_pending_count
-outbox_oldest_pending_age
-outbox_claimed_count
 outbox_publish_success_total
 outbox_publish_failure_total
 outbox_retry_total
 outbox_deadletter_total
-outbox_publish_latency
-inbox_duplicate_total
-dispatcher_claim_latency
-cleanup_deleted_total
 ```
+
+Provider-specific SQL to query pending count, oldest pending age, and dead-letter count is documented in `README.md`. The library does not currently expose database backlog gauges, inbox duplicate metrics, publish latency, or dispatcher claim latency as instruments.
 
 Trace correlation:
 
@@ -715,7 +690,7 @@ Mandatory scenarios:
 8. Dead-letter records are visible and retained by default.
 9. Outbox cleanup never deletes unpublished work.
 10. Inbox completion can participate in the same local transaction as business effects.
-11. Strict ordered mode cannot advance past unresolved lower sequence without explicit operator/application action.
+11. `OrderingKey` and `OrderingSequence` metadata do not imply ordered publication.
 12. No unbounded in-memory queue is required for correctness.
 
 ---
@@ -795,7 +770,7 @@ Use short DB claims + network publication outside the DB transaction rather than
 | Four outbox states | One-way-ish persisted schema | Keep small |
 | Provider-specific claiming | Two-way implementation | Hidden behind semantic store contract |
 | SQL Server + PostgreSQL V1 | Two-way | More providers later |
-| Per-key ordered mode | One-way public semantics | Sequence supplied by domain prevents hidden ordering assumptions |
+| Persisted ordering metadata | Metadata only | Does not imply ordered publication |
 | No broker core dependency | One-way architectural boundary | Preserves reuse |
 | Dead-letter retention default | Two-way configuration | Safety-biased default |
 

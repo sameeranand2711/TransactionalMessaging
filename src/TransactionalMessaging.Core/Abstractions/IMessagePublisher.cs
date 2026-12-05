@@ -12,7 +12,8 @@ public interface IMessagePublisher
     /// <summary>
     /// Publishes a message to the configured broker/transport.
     /// Returns a result indicating success or categorized failure.
-    /// Throws for unexpected errors that should not be retried.
+    /// The dispatcher treats thrown errors as retryable until the attempt limit is reached.
+    /// Implementations should honor cancellation, including the configured publish timeout.
     /// </summary>
     Task<PublicationResult> PublishAsync(
         OutboxMessage message,

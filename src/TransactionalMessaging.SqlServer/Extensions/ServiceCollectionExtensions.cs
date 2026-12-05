@@ -1,5 +1,7 @@
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using TransactionalMessaging.Core.Abstractions;
+using TransactionalMessaging.Core.Options;
+using TransactionalMessaging.Core.Validation;
 using TransactionalMessaging.SqlServer.Inbox;
 using TransactionalMessaging.SqlServer.Outbox;
 
@@ -20,7 +22,10 @@ public static class SqlServerTransactionalMessagingExtensions
         ArgumentNullException.ThrowIfNull(services);
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
 
-        services.TryAddSingleton<IOutboxStore>(sp => new SqlServerOutboxStore(connectionString));
+        services.TryAddSingleton<IOutboxStore>(sp =>
+            new SqlServerOutboxStore(
+                connectionString,
+                sp.GetService<MessageValidator>() ?? new MessageValidator(new MessageOptions())));
         services.TryAddSingleton<IInboxStore>(sp => new SqlServerInboxStore(connectionString));
 
         return services;

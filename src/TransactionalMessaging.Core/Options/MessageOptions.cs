@@ -7,19 +7,19 @@ namespace TransactionalMessaging.Core.Options;
 public sealed class MessageOptions
 {
     /// <summary>
-    /// Default maximum payload size in bytes.
-    /// Default: 256 KiB
+    /// Maximum payload size accepted by the validator by default.
+    /// May be configured up to MaxPayloadSize. Default: 256 KiB.
     /// </summary>
     public int DefaultMaxPayloadSize { get; set; } = 256 * 1024;
 
     /// <summary>
-    /// Hard library ceiling for payload size in bytes.
-    /// Cannot exceed 1 MiB.
+    /// Hard library ceiling for payload size in bytes. Must be between
+    /// DefaultMaxPayloadSize and 1 MiB. Default: 1 MiB.
     /// </summary>
     public int MaxPayloadSize { get; set; } = 1024 * 1024;
 
     /// <summary>
-    /// Maximum total size for message headers in bytes.
+    /// Maximum size of headers after JSON serialization as UTF-8 bytes.
     /// Default: 16 KiB
     /// </summary>
     public int MaxHeadersSize { get; set; } = 16 * 1024;
