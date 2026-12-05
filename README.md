@@ -2,7 +2,7 @@
 
 TransactionalMessaging is a .NET library for implementing the transactional outbox and inbox patterns with SQL Server or PostgreSQL. It stores publication intent in the same local database transaction as business state, dispatches messages through an application-provided publisher, and lets consumers deduplicate deliveries in their own database transactions.
 
-All four packages currently use version `1.0.0-rc.2`. The release-readiness changes described here do not bump package versions.
+All four packages use version `1.0.0-rc.3`.
 
 ## Guarantees and limitations
 
@@ -28,9 +28,9 @@ The repository contains four package projects:
 Target frameworks are .NET 8 and .NET 10. Install Core, one database provider, and Hosting when using the background services. The package IDs must be available from your configured NuGet feed:
 
 ```powershell
-dotnet add package TransactionalMessaging.Core --version 1.0.0-rc.2
-dotnet add package TransactionalMessaging.PostgreSql --version 1.0.0-rc.2 # or TransactionalMessaging.SqlServer
-dotnet add package TransactionalMessaging.Hosting --version 1.0.0-rc.2
+dotnet add package TransactionalMessaging.Core --version 1.0.0-rc.3
+dotnet add package TransactionalMessaging.PostgreSql --version 1.0.0-rc.3 # or TransactionalMessaging.SqlServer
+dotnet add package TransactionalMessaging.Hosting --version 1.0.0-rc.3
 ```
 
 When developing from this checkout instead, add project references to the corresponding projects under `src/`.
@@ -303,4 +303,4 @@ The PostgreSQL and SQL Server integration-test projects require dedicated dispos
 
 ## Project status and license
 
-This project is released as `1.0.0-rc.2` and remains prerelease software; public APIs may change before a stable 1.0 release. The repository is licensed under the MIT License; see [LICENSE](./LICENSE).
+This project is released as `1.0.0-rc.3` and remains prerelease software; public APIs may change before a stable 1.0 release. The repository is licensed under the MIT License; see [LICENSE](./LICENSE).
