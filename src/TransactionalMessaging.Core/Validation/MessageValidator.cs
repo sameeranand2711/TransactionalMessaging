@@ -88,5 +88,16 @@ public sealed class MessageValidator
             throw new MessageValidationException(
                 "OrderingKey must be provided when OrderingSequence is set.",
                 nameof(message.OrderingKey));
+
+        // Validate lifecycle state for new messages
+        if (message.State != OutboxState.Pending)
+            throw new MessageValidationException(
+                "New outbox messages must be in Pending state. Other states are managed by the dispatcher.",
+                nameof(message.State));
+
+        if (message.AttemptCount != 0)
+            throw new MessageValidationException(
+                "New outbox messages must have AttemptCount of 0. Attempt tracking is managed by the dispatcher.",
+                nameof(message.AttemptCount));
     }
 }

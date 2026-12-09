@@ -97,7 +97,7 @@ public sealed class PostgreSqlInboxStore : IInboxStore
             UPDATE transactional_inbox
             SET
                 state = @state,
-                completed_at = NOW() AT TIME ZONE 'UTC'
+                completed_at = @completed_at
             WHERE
                 consumer_scope = @consumer_scope
                 AND message_id = @message_id";
@@ -106,6 +106,7 @@ public sealed class PostgreSqlInboxStore : IInboxStore
         command.Parameters.AddWithValue("consumer_scope", consumerScope);
         command.Parameters.AddWithValue("message_id", messageId);
         command.Parameters.AddWithValue("state", (int)InboxState.Completed);
+        command.Parameters.AddWithValue("completed_at", DateTime.UtcNow);
 
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
@@ -122,6 +123,10 @@ public sealed class PostgreSqlInboxStore : IInboxStore
         var npgsqlTransaction = transaction as NpgsqlTransaction
             ?? throw new ArgumentException("Transaction must be a NpgsqlTransaction.", nameof(transaction));
 
+        // Truncate error summary to match schema limit, avoiding splitting surrogate pairs
+        const int MaxErrorLength = 2000;
+        var truncatedError = BoundStoredValue(errorSummary, MaxErrorLength);
+
         const string sql = @"
             UPDATE transactional_inbox
             SET
@@ -136,9 +141,21 @@ public sealed class PostgreSqlInboxStore : IInboxStore
         command.Parameters.AddWithValue("consumer_scope", consumerScope);
         command.Parameters.AddWithValue("message_id", messageId);
         command.Parameters.AddWithValue("state", (int)InboxState.Failed);
-        command.Parameters.AddWithValue("last_error", errorSummary);
+        command.Parameters.AddWithValue("last_error", truncatedError);
 
         await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private static string BoundStoredValue(string value, int maxLength)
+    {
+        if (value.Length <= maxLength)
+            return value;
+
+        var prefixLength = maxLength - 3;
+        if (prefixLength > 0 && char.IsHighSurrogate(value[prefixLength - 1]))
+            prefixLength--;
+
+        return string.Concat(value[..prefixLength], "...");
     }
 
     public async Task<int> CleanupCompletedAsync(

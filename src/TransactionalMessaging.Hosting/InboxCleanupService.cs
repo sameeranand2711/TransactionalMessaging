@@ -25,6 +25,14 @@ public sealed class InboxCleanupService : BackgroundService
         _store = store;
         _logger = logger;
         _options = options.Value;
+
+        // Validate InboxCleanupOptions
+        if (_options.CompletedRetentionPeriod <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(options), "CompletedRetentionPeriod must be positive.");
+        if (_options.CleanupInterval <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(options), "CleanupInterval must be positive.");
+        if (_options.BatchSize <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), "BatchSize must be positive.");
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
