@@ -66,8 +66,8 @@ public sealed class OutboxDispatcher : BackgroundService
             throw new ArgumentOutOfRangeException(nameof(retryOptions), "MaxDelay must be positive.");
         if (_retryOptions.MaxDelay < _retryOptions.InitialDelay)
             throw new ArgumentOutOfRangeException(nameof(retryOptions), "MaxDelay must be greater than or equal to InitialDelay.");
-        if (_retryOptions.BackoffMultiplier <= 1.0)
-            throw new ArgumentOutOfRangeException(nameof(retryOptions), "BackoffMultiplier must be greater than 1.0.");
+        if (!double.IsFinite(_retryOptions.BackoffMultiplier) || _retryOptions.BackoffMultiplier <= 1.0)
+            throw new ArgumentOutOfRangeException(nameof(retryOptions), "BackoffMultiplier must be a finite value greater than 1.0.");
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)

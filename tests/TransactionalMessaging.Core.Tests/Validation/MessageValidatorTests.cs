@@ -205,6 +205,56 @@ public class MessageValidatorTests
         Assert.Null(exception);
     }
 
+    [Theory]
+    [InlineData(OutboxState.Claimed)]
+    [InlineData(OutboxState.Published)]
+    [InlineData(OutboxState.DeadLettered)]
+    public void Validate_NonPendingState_ThrowsValidationException(OutboxState state)
+    {
+        var message = new OutboxMessage
+        {
+            MessageId = Guid.NewGuid().ToString("N"),
+            MessageType = "test.event",
+            MessageVersion = "1",
+            Payload = System.Text.Encoding.UTF8.GetBytes("{}"),
+            ContentType = "application/json",
+            State = state,
+            AttemptCount = 0,
+            OccurredAt = DateTime.UtcNow,
+            CreatedAt = DateTime.UtcNow
+        };
+
+        var exception = Assert.Throws<MessageValidationException>(() => _validator.Validate(message));
+
+        Assert.Equal(nameof(message.State), exception.FieldName);
+        Assert.Contains("Pending", exception.Message);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(5)]
+    [InlineData(100)]
+    public void Validate_NonZeroAttemptCount_ThrowsValidationException(int attemptCount)
+    {
+        var message = new OutboxMessage
+        {
+            MessageId = Guid.NewGuid().ToString("N"),
+            MessageType = "test.event",
+            MessageVersion = "1",
+            Payload = System.Text.Encoding.UTF8.GetBytes("{}"),
+            ContentType = "application/json",
+            State = OutboxState.Pending,
+            AttemptCount = attemptCount,
+            OccurredAt = DateTime.UtcNow,
+            CreatedAt = DateTime.UtcNow
+        };
+
+        var exception = Assert.Throws<MessageValidationException>(() => _validator.Validate(message));
+
+        Assert.Equal(nameof(message.AttemptCount), exception.FieldName);
+        Assert.Contains("0", exception.Message);
+    }
+
     private static OutboxMessage CreateValidMessage(
         IReadOnlyDictionary<string, string>? headers = null) => new()
     {

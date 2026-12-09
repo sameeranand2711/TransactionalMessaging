@@ -123,11 +123,9 @@ public sealed class PostgreSqlInboxStore : IInboxStore
         var npgsqlTransaction = transaction as NpgsqlTransaction
             ?? throw new ArgumentException("Transaction must be a NpgsqlTransaction.", nameof(transaction));
 
-        // Truncate error summary to match schema limit
+        // Truncate error summary to match schema limit, avoiding splitting surrogate pairs
         const int MaxErrorLength = 2000;
-        var truncatedError = errorSummary.Length <= MaxErrorLength
-            ? errorSummary
-            : errorSummary.Substring(0, MaxErrorLength);
+        var truncatedError = BoundStoredValue(errorSummary, MaxErrorLength);
 
         const string sql = @"
             UPDATE transactional_inbox
@@ -146,6 +144,18 @@ public sealed class PostgreSqlInboxStore : IInboxStore
         command.Parameters.AddWithValue("last_error", truncatedError);
 
         await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private static string BoundStoredValue(string value, int maxLength)
+    {
+        if (value.Length <= maxLength)
+            return value;
+
+        var prefixLength = maxLength - 3;
+        if (prefixLength > 0 && char.IsHighSurrogate(value[prefixLength - 1]))
+            prefixLength--;
+
+        return string.Concat(value[..prefixLength], "...");
     }
 
     public async Task<int> CleanupCompletedAsync(
