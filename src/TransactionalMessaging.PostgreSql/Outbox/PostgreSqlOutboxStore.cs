@@ -1,6 +1,7 @@
 using System.Data.Common;
 using System.Text.Json;
 using Npgsql;
+using NpgsqlTypes;
 using TransactionalMessaging.Core.Abstractions;
 using TransactionalMessaging.Core.Models;
 using TransactionalMessaging.Core.Options;
@@ -67,8 +68,14 @@ public sealed class PostgreSqlOutboxStore : IOutboxStore
         command.Parameters.AddWithValue("message_version", message.MessageVersion);
         command.Parameters.AddWithValue("payload", message.Payload);
         command.Parameters.AddWithValue("content_type", message.ContentType);
-        command.Parameters.AddWithValue("headers",
-            message.Headers != null ? JsonSerializer.Serialize(message.Headers) : DBNull.Value);
+        if (message.Headers != null)
+        {
+            command.Parameters.Add("headers", NpgsqlDbType.Jsonb).Value = JsonSerializer.Serialize(message.Headers);
+        }
+        else
+        {
+            command.Parameters.AddWithValue("headers", DBNull.Value);
+        }
         command.Parameters.AddWithValue("correlation_id", (object?)message.CorrelationId ?? DBNull.Value);
         command.Parameters.AddWithValue("causation_id", (object?)message.CausationId ?? DBNull.Value);
         command.Parameters.AddWithValue("ordering_key", (object?)message.OrderingKey ?? DBNull.Value);
