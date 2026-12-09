@@ -126,6 +126,12 @@ public sealed class SqlServerInboxStore : IInboxStore
         var sqlTransaction = transaction as SqlTransaction
             ?? throw new ArgumentException("Transaction must be a SqlTransaction.", nameof(transaction));
 
+        // Truncate error summary to match schema limit
+        const int MaxErrorLength = 2000;
+        var truncatedError = errorSummary.Length <= MaxErrorLength
+            ? errorSummary
+            : errorSummary.Substring(0, MaxErrorLength);
+
         const string sql = @"
             UPDATE [dbo].[TransactionalInbox]
             SET
@@ -140,7 +146,7 @@ public sealed class SqlServerInboxStore : IInboxStore
         command.Parameters.AddWithValue("@ConsumerScope", consumerScope);
         command.Parameters.AddWithValue("@MessageId", messageId);
         command.Parameters.AddWithValue("@State", (int)InboxState.Failed);
-        command.Parameters.AddWithValue("@LastError", errorSummary);
+        command.Parameters.AddWithValue("@LastError", truncatedError);
 
         await command.ExecuteNonQueryAsync(cancellationToken);
     }

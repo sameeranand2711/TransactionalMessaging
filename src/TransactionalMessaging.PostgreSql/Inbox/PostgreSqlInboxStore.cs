@@ -123,6 +123,12 @@ public sealed class PostgreSqlInboxStore : IInboxStore
         var npgsqlTransaction = transaction as NpgsqlTransaction
             ?? throw new ArgumentException("Transaction must be a NpgsqlTransaction.", nameof(transaction));
 
+        // Truncate error summary to match schema limit
+        const int MaxErrorLength = 2000;
+        var truncatedError = errorSummary.Length <= MaxErrorLength
+            ? errorSummary
+            : errorSummary.Substring(0, MaxErrorLength);
+
         const string sql = @"
             UPDATE transactional_inbox
             SET
@@ -137,7 +143,7 @@ public sealed class PostgreSqlInboxStore : IInboxStore
         command.Parameters.AddWithValue("consumer_scope", consumerScope);
         command.Parameters.AddWithValue("message_id", messageId);
         command.Parameters.AddWithValue("state", (int)InboxState.Failed);
-        command.Parameters.AddWithValue("last_error", errorSummary);
+        command.Parameters.AddWithValue("last_error", truncatedError);
 
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
