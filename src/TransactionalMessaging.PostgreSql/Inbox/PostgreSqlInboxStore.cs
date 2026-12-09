@@ -97,7 +97,7 @@ public sealed class PostgreSqlInboxStore : IInboxStore
             UPDATE transactional_inbox
             SET
                 state = @state,
-                completed_at = NOW() AT TIME ZONE 'UTC'
+                completed_at = @completed_at
             WHERE
                 consumer_scope = @consumer_scope
                 AND message_id = @message_id";
@@ -106,6 +106,7 @@ public sealed class PostgreSqlInboxStore : IInboxStore
         command.Parameters.AddWithValue("consumer_scope", consumerScope);
         command.Parameters.AddWithValue("message_id", messageId);
         command.Parameters.AddWithValue("state", (int)InboxState.Completed);
+        command.Parameters.AddWithValue("completed_at", DateTime.UtcNow);
 
         await command.ExecuteNonQueryAsync(cancellationToken);
     }

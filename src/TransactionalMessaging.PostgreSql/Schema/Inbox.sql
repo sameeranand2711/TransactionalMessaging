@@ -8,7 +8,7 @@ CREATE TABLE transactional_inbox
     payload_fingerprint VARCHAR(64) NULL,
 
     state INTEGER NOT NULL, -- 0=Reserved, 1=Completed, 2=Failed
-    received_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT (NOW() AT TIME ZONE 'UTC'),
+    received_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     completed_at TIMESTAMP WITH TIME ZONE NULL,
     attempt_count INTEGER NOT NULL DEFAULT 0,
     last_error VARCHAR(2000) NULL,
