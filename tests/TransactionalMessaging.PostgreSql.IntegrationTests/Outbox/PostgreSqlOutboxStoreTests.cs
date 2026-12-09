@@ -307,13 +307,54 @@ public class PostgreSqlOutboxStoreTests : IDisposable
         Assert.Equal(1, await GetAttemptCountAsync(message.MessageId));
     }
 
-    private static OutboxMessage CreateTestMessage(DateTime? nextAttemptAt = null, string? messageId = null) => new()
+    [RequiresPostgreSql]
+    public async Task WriteAsync_WithHeaders_PersistsAsJsonb()
+    {
+        await EnsureSchemaAsync();
+
+        var message = CreateTestMessage(headers: new Dictionary<string, string>
+        {
+            ["x-trace-id"] = "abc123",
+            ["x-tenant-id"] = "tenant-456"
+        });
+
+        using var connection = new NpgsqlConnection(_connectionString);
+        await connection.OpenAsync();
+        using var transaction = connection.BeginTransaction();
+
+        await _store.WriteAsync(message, transaction);
+        await transaction.CommitAsync();
+
+        var exists = await MessageExistsAsync(message.MessageId);
+        Assert.True(exists, "Message with headers should persist");
+    }
+
+    [RequiresPostgreSql]
+    public async Task WriteAsync_WithEmptyHeaders_PersistsAsJsonb()
+    {
+        await EnsureSchemaAsync();
+
+        var message = CreateTestMessage(headers: new Dictionary<string, string>());
+
+        using var connection = new NpgsqlConnection(_connectionString);
+        await connection.OpenAsync();
+        using var transaction = connection.BeginTransaction();
+
+        await _store.WriteAsync(message, transaction);
+        await transaction.CommitAsync();
+
+        var exists = await MessageExistsAsync(message.MessageId);
+        Assert.True(exists, "Message with empty headers dictionary should persist");
+    }
+
+    private static OutboxMessage CreateTestMessage(DateTime? nextAttemptAt = null, string? messageId = null, Dictionary<string, string>? headers = null) => new()
     {
         MessageId = messageId ?? Guid.NewGuid().ToString("N"),
         MessageType = "test.event",
         MessageVersion = "1",
         Payload = System.Text.Encoding.UTF8.GetBytes("{}"),
         ContentType = "application/json",
+        Headers = headers,
         CorrelationId = Guid.NewGuid().ToString("N"),
         CausationId = Guid.NewGuid().ToString("N"),
         State = OutboxState.Pending,
